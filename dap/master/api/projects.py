@@ -271,6 +271,24 @@ def cancel_project(project_id: str) -> Project:
     return _get_project_or_404(project_id)
 
 
+@router.post("/{project_id}/tasks/{task_id}/rerun", response_model=Project, status_code=202)
+def rerun_task(project_id: str, task_id: str) -> Project:
+    """Run one finished task again (only it; the other steps keep their files)."""
+    project = _get_project_or_404(project_id)
+    task = repositories.get_task(task_id)
+    if task is None or task.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if orchestrator.is_running(project_id):
+        raise HTTPException(status_code=409, detail="This project is running; wait for it to finish")
+    try:
+        orchestrator.reset_task(project_id, task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not orchestrator.start_run(project_id):
+        raise HTTPException(status_code=409, detail="This project is already running")
+    return project
+
+
 @router.post("/{project_id}/followup", response_model=Project, status_code=202)
 def followup_project(project_id: str, body: FollowupCreate) -> Project:
     """Apply a change to the finished application: one revision task, then a run.

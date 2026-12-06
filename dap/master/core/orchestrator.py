@@ -191,6 +191,21 @@ def cancel(project_id: str) -> bool:
     return True
 
 
+def reset_task(project_id: str, task_id: str) -> Task:
+    """Put one finished task back in the queue, so the next run sends only it.
+
+    The other tasks keep their status: run_project sends every task that is not
+    completed, so on a finished project this reruns just the chosen step, with
+    the files of the tasks it depends on.
+    """
+    task = repositories.get_task(task_id)
+    if task is None or task.project_id != project_id:
+        raise ValueError("Task not found")
+    if task.status not in (TaskStatus.COMPLETED, TaskStatus.FAILED):
+        raise ValueError("Only a finished task can run again")
+    return repositories.set_task_status(task_id, TaskStatus.FAILED)
+
+
 def start_run(project_id: str) -> bool:
     """Start run_project in a background thread; False when it already runs."""
     with _running_lock:
@@ -351,6 +366,11 @@ def _dependency_files(run: _Run, task: Task) -> list[GeneratedFile]:
     for dep in reversed(seen):  # earlier tasks first; a later file of one path wins
         for file in run.files.get(dep, []):
             files[file.path] = file
+    # The tests call the API; the page is not what they check, and it is the biggest
+    # file, so the testing task gets the backend files only (a shorter prompt).
+    if task.type == TaskType.TESTING:
+        for path in [p for p in files if p.startswith("frontend/")]:
+            del files[path]
     return list(files.values())
 
 

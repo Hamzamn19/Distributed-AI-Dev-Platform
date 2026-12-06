@@ -346,8 +346,9 @@ def test_a_task_gets_the_files_of_every_earlier_task_in_its_chain(db):
     fake = FakeA2A()
     orchestrator.run_project(pid, client=fake, poll_interval=0)
     testing = [p for _, p in fake.sent if p.type.value == "testing"][0]
+    # The tests call the API; the page is left out of the testing prompt on purpose.
     assert sorted(f.path for f in testing.dependency_files) == [
-        "backend/database.py", "backend/main.py", "frontend/index.html"]
+        "backend/database.py", "backend/main.py"]
 
 
 def test_parallel_mode_starts_testing_while_frontend_still_runs(db, monkeypatch):

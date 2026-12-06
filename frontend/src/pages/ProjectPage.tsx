@@ -15,6 +15,7 @@ import {
   getResults,
   getTasks,
   requestFollowup,
+  rerunTask,
   runProject,
 } from "../api/client";
 import type { LiveProgress } from "../api/client";
@@ -86,6 +87,7 @@ export default function ProjectPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [changeText, setChangeText] = useState("");
   const [sendingChange, setSendingChange] = useState(false);
+  const [rerunning, setRerunning] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [project, tasks, agents, results, files] = await Promise.all([
@@ -160,6 +162,21 @@ export default function ProjectPage() {
       setActionError(e instanceof Error ? e.message : String(e));
     } finally {
       setCancelling(false);
+    }
+  }
+
+  // Run one finished step again: the master sends only it, with the files it needs.
+  async function rerunStep(task: Task) {
+    if (!window.confirm(`Run the ${task.type} step again? The other steps keep their files.`)) return;
+    setRerunning(task.id);
+    setActionError(null);
+    try {
+      await rerunTask(id, task.id);
+      await refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRerunning(null);
     }
   }
 
@@ -346,7 +363,8 @@ export default function ProjectPage() {
 
       <Card title="Steps" description="Each task is written by one agent, in this order; the master checks the result at the end. Hover a value for details.">
         {hasTasks ? (
-          <Pipeline tasks={tasks} results={latest} agents={agents} acceptance={acceptance} projectStatus={project.status} live={live} />
+          <Pipeline tasks={tasks} results={latest} agents={agents} acceptance={acceptance} projectStatus={project.status} live={live}
+            canRerun={!running} rerunningTask={rerunning} onRerun={rerunStep} />
         ) : (
           <p className="text-sm text-muted">No tasks yet. Press "Decompose" above.</p>
         )}

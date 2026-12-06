@@ -103,6 +103,11 @@ export async function getFile(id: string, path: string): Promise<string> {
   return (await send(`/projects/${id}/files/${encoded}`)).text();
 }
 
+// Runs one finished task again: the master sends only it, with the files it depends on.
+export function rerunTask(id: string, taskId: string): Promise<Project> {
+  return request<Project>(`/projects/${id}/tasks/${taskId}/rerun`, { method: "POST" });
+}
+
 // Stops the project's run: the unfinished tasks and the project become failed.
 export function cancelProject(id: string): Promise<Project> {
   return request<Project>(`/projects/${id}/cancel`, { method: "POST" });

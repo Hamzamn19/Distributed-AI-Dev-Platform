@@ -61,6 +61,7 @@ GUIDE: dict[TaskType, str] = {
         "create, get, update and delete of every record itself, so test what only the "
         "requirement says: one short create-and-list test per record type, then one test "
         "per business rule (a broken rule answers 400) and per action of the requirement. "
+        "Keep it small: at most 10 tests, each short (a few asserts, no long setup). "
         "Use only the routes and fields that backend/main.py really has."
     ),
     TaskType.REVISION: (

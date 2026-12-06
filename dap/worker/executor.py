@@ -606,9 +606,21 @@ def run_generated_tests(root: Path) -> str | None:
         listed = [line for line in lines if line.startswith(("FAILED", "ERROR"))][:12]
         # the cause of each error, once: "E       fixture 'client' not found"
         causes = list(dict.fromkeys(line[1:].strip() for line in lines if line.startswith("E ")))[:4]
+        # A traceback inside the application is not a test problem: say so, so the
+        # model keeps the test that states the requirement instead of weakening it.
+        app_fault = [c for c in causes if any(
+            sign in c for sign in ("backend/", "sqlite3.", "IntegrityError",
+                                   "Internal Server Error", "AttributeError", "KeyError"))]
+        advice = (
+            f"The application itself fails, not the tests ({app_fault[0][:160]}). "
+            "Keep the tests that state the requirement and do not weaken them to hide "
+            "an application error; fix only the tests that use wrong routes, fields or data."
+            if app_fault else
+            "Fix the tests that use wrong routes, fields, status codes or data; "
+            "backend/main.py and backend/database.py stay as they are."
+        )
         return (f"{TESTS_FAIL}: {count('passed')} of {total} pass.\n" + "\n".join(listed + causes)
-                + "\nFix the tests that use wrong routes, fields, status codes or data; "
-                  "backend/main.py and backend/database.py stay as they are.")
+                + "\n" + advice)
     if result.returncode == 5:
         return "tests/test_app.py has no test functions (def test_...)"
     return "the generated tests cannot run:\n" + "\n".join(lines[-6:])
@@ -694,6 +706,66 @@ def _read_answer(text: str, payload: DapTaskPayload) -> DapTaskOutput:
 
 REJECTED_DIR = Path(tempfile.gettempdir()) / "dap-rejected"
 
+# A correction can come as a patch instead of whole files: only the lines that
+# change are written again, so a small model does not rebuild a 500-line file
+# for a one-line bug (search/replace beats complete rewrites and diffs).
+_PATCH_BLOCK = re.compile(
+    r"^=== PATCH: *(?P<path>[^\s=]+) *===[ \t]*\r?\n(?P<body>.*?)^=== END PATCH ===",
+    re.DOTALL | re.MULTILINE)
+_HUNK = re.compile(
+    r"^<<<<<<< SEARCH[ \t]*\r?\n(?P<old>.*?)^=======[ \t]*\r?\n(?P<new>.*?)^>>>>>>> REPLACE[ \t]*$",
+    re.DOTALL | re.MULTILINE)
+
+PATCH_FORMAT = (
+    "Fix it with the smallest change. Answer with PATCH blocks, one per file you change:\n"
+    "=== PATCH: <path> ===\n"
+    "<<<<<<< SEARCH\n"
+    "<the exact lines to replace, copied from your file>\n"
+    "=======\n"
+    "<the new lines>\n"
+    ">>>>>>> REPLACE\n"
+    "=== END PATCH ===\n"
+    "One PATCH block may hold several SEARCH/REPLACE parts, applied in order. Write no "
+    "other text than the SUMMARY line and the PATCH blocks, no Markdown fences."
+)
+
+
+def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
+    """The previous files with the answer's PATCH blocks applied; None when there are none.
+
+    A SEARCH part must match the previous file exactly: a model that copies it wrong
+    gets a clear problem back instead of a silently rewritten file.
+    """
+    blocks = list(_PATCH_BLOCK.finditer(text))
+    if not blocks:
+        return None
+    files = {file.path: file.content for file in previous.files}
+    changed: list[str] = []
+    for block in blocks:
+        path = block["path"]
+        if path not in files:
+            raise ValueError(f"a PATCH block names {path}, which is not one of your files: "
+                             f"{', '.join(sorted(files))}")
+        content = files[path]
+        hunks = list(_HUNK.finditer(block["body"]))
+        if not hunks:
+            raise ValueError(f"the PATCH block of {path} has no <<<<<<< SEARCH ... "
+                             ">>>>>>> REPLACE part")
+        for hunk in hunks:
+            old, new = hunk["old"], hunk["new"]
+            if old not in content:
+                raise ValueError(
+                    f"the SEARCH lines were not found in {path}: copy them exactly from "
+                    "the file you wrote (same spaces and line breaks)")
+            content = content.replace(old, new, 1)
+        files[path] = content
+        changed.append(path)
+    summary = _SUMMARY.search(text)
+    return DapTaskOutput(
+        summary=f"{summary['summary'] if summary else previous.summary} "
+                f"(patched {', '.join(dict.fromkeys(changed))})",
+        files=[GeneratedFile(path=path, content=content) for path, content in files.items()])
+
 
 def _keep_rejected(payload: DapTaskPayload, round_number: int, text: str) -> Path:
     """Save a rejected model answer, so a person can see what the check refused."""
@@ -722,6 +794,7 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
     prompt_tokens = completion_tokens = duration_ms = 0
     problem = previous = ""
     repeated = False
+    last_output: DapTaskOutput | None = None
     for round_number in range(1 + FIX_ROUNDS):
         if cancel_requested():
             raise TaskCanceled("cancelled by the user")
@@ -739,13 +812,19 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
                     answer.completion_tokens, answer.duration_ms / 1000)
         output = None
         try:
-            output = _read_answer(answer.text, payload)
+            # A correction may patch the last answer instead of writing the files again.
+            output = (_read_patches(answer.text, last_output)
+                      if round_number and last_output is not None else None)
+            if output is None:
+                output = _read_answer(answer.text, payload)
             check_output(payload, output)
             if cancel_requested():
                 raise TaskCanceled("cancelled by the user")
             problem = verify(payload, output) or ""
         except (ValueError, json.JSONDecodeError) as exc:
             problem = str(exc)
+        if output is not None:
+            last_output = output
         last_round = round_number == FIX_ROUNDS
         if not problem or (last_round and problem.startswith(TESTS_FAIL)):
             output.prompt_tokens, output.completion_tokens = prompt_tokens, completion_tokens
@@ -766,10 +845,9 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
         messages = [*first, {"role": "assistant", "content": answer.text}, {
             "role": "user",
             "content": f"Your files have this problem:\n{problem}\n"
-                       f"{cause + chr(10) if cause else ''}{same}\nFix it. You may change "
-                       f"only {', '.join(payload.target_files)}. Answer again with the "
-                       "complete corrected files, in the same format: the SUMMARY line and "
-                       "one FILE block per path, no Markdown fences.",
+                       f"{cause + chr(10) if cause else ''}{same}\n"
+                       f"You may change only {', '.join(payload.target_files)}. "
+                       f"{PATCH_FORMAT}",
         }]
     raise ValueError(f"still wrong after {FIX_ROUNDS} corrections: {problem}")
 
