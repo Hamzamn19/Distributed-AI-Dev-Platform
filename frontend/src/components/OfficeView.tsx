@@ -1,5 +1,7 @@
 // The agents as an office: desks for the workers, a lounge for the idle ones,
 // and the same person walking between the two when its status changes.
+import { useEffect, useRef, useState } from "react";
+
 import type { Agent } from "../api/types";
 
 import { fg, statusInfo } from "./ui";
@@ -51,6 +53,85 @@ const DORM_SPOTS: Spot[] = [
   { x: 800, y: 622, what: "bag" },
 ];
 
+// ---- walking -------------------------------------------------------------
+// A worker never jumps from one place to another: it walks on the floor from
+// its desk to a lounge spot (or to a bed) through the doors, one step at a time.
+
+type Pt = { x: number; y: number };
+
+// The two doorways of the building, as the points a walk passes through.
+const DOOR_ROOM: Pt[] = [
+  { x: 575, y: 210 },
+  { x: 635, y: 210 },
+];
+const DOOR_DORM: Pt[] = [
+  { x: 780, y: 425 },
+  { x: 780, y: 465 },
+];
+const WORK_MAX_X = 599;
+const DORM_MIN_Y = 450;
+// Walking speed in drawing units per second (the office is 960 units wide).
+const WALK_SPEED = 85;
+
+function region(p: Pt): "work" | "lounge" | "dorm" {
+  if (p.x < WORK_MAX_X) return "work";
+  if (p.y > DORM_MIN_Y) return "dorm";
+  return "lounge";
+}
+
+// The corners of one walk: leave the start room, then enter the target room.
+function walkRoute(from: Pt, to: Pt): Pt[] {
+  const a = region(from);
+  const b = region(to);
+  const legs: Pt[] = [];
+  const room = (forward: boolean) => legs.push(...(forward ? DOOR_ROOM : [...DOOR_ROOM].reverse()));
+  const dorm = (forward: boolean) => legs.push(...(forward ? DOOR_DORM : [...DOOR_DORM].reverse()));
+  if (a === "work" && b !== "work") room(true);
+  if (a === "dorm" && b !== "dorm") dorm(false);
+  if (b === "work" && a !== "work") room(false);
+  if (b === "dorm" && a !== "dorm") dorm(true);
+  return [from, ...legs, to];
+}
+
+// Move to `target` through walkRoute: each leg gets a linear transition whose
+// length follows its distance, so the figure really walks instead of jumping.
+function useWalk(target: Pt): { at: Pt; walking: boolean; duration: number } {
+  const [at, setAt] = useState<Pt>(target);
+  const [duration, setDuration] = useState(0);
+  const [walking, setWalking] = useState(false);
+  const atRef = useRef<Pt>(target);
+
+  useEffect(() => {
+    const from = atRef.current;
+    if (from.x === target.x && from.y === target.y) return;
+    const route = walkRoute(from, target);
+    let elapsed = 0;
+    const timers: number[] = [];
+    setWalking(true);
+    route.slice(1).forEach((point, index) => {
+      const start = index === 0 ? from : route[index];
+      const distance = Math.hypot(point.x - start.x, point.y - start.y);
+      const ms = Math.min(2600, Math.max(240, Math.round((distance / WALK_SPEED) * 1000)));
+      const begin = elapsed;
+      elapsed += ms;
+      timers.push(
+        window.setTimeout(() => {
+          atRef.current = point;
+          setDuration(ms);
+          setAt(point);
+        }, begin),
+      );
+    });
+    timers.push(window.setTimeout(() => setWalking(false), elapsed));
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      setWalking(false);
+    };
+  }, [target.x, target.y]);
+
+  return { at, walking, duration };
+}
+
 // ---- small drawing parts -------------------------------------------------
 
 function Figure({
@@ -58,27 +139,31 @@ function Figure({
   seated,
   selected,
   dim,
+  walking,
 }: {
   shirt: string;
   seated: boolean;
   selected: boolean;
   dim: boolean;
+  walking?: boolean;
 }) {
   return (
-    <g opacity={dim ? 0.45 : 1} transform="scale(1.2)">
-      <ellipse cx={0} cy={seated ? 8 : 13} rx={11} ry={4} fill="#000" opacity={0.08} />
-      {!seated && (
-        <>
-          <rect x={-5} y={3} width={4} height={10} rx={2} fill="#3b4252" />
-          <rect x={1} y={3} width={4} height={10} rx={2} fill="#3b4252" />
-        </>
-      )}
-      <rect x={-8} y={-8} width={16} height={17} rx={7} fill={shirt} stroke="#00000022" />
-      <circle cx={0} cy={-13} r={7} fill="#f2c9a0" stroke="#00000022" />
-      <path d="M-7 -14 a7 7 0 0 1 14 0 z" fill="#3b2f2a" />
-      {selected && (
-        <circle cx={0} cy={-1} r={19} fill="none" stroke="#2557d6" strokeWidth={2} strokeDasharray="4 3" />
-      )}
+    <g opacity={dim ? 0.45 : 1}>
+      <g transform="scale(1.2)" className={walking ? "office-walking" : undefined}>
+        <ellipse cx={0} cy={seated ? 8 : 13} rx={11} ry={4} fill="#000" opacity={0.08} />
+        {!seated && (
+          <g className={walking ? "office-legs" : undefined}>
+            <rect x={-5} y={3} width={4} height={10} rx={2} fill="#3b4252" />
+            <rect x={1} y={3} width={4} height={10} rx={2} fill="#3b4252" />
+          </g>
+        )}
+        <rect x={-8} y={-8} width={16} height={17} rx={7} fill={shirt} stroke="#00000022" />
+        <circle cx={0} cy={-13} r={7} fill="#f2c9a0" stroke="#00000022" />
+        <path d="M-7 -14 a7 7 0 0 1 14 0 z" fill="#3b2f2a" />
+        {selected && (
+          <circle cx={0} cy={-1} r={19} fill="none" stroke="#2557d6" strokeWidth={2} strokeDasharray="4 3" />
+        )}
+      </g>
     </g>
   );
 }
@@ -98,6 +183,64 @@ function Label({ name, sub, tone }: { name: string; sub?: string; tone: string }
           {sub}
         </text>
       )}
+    </g>
+  );
+}
+
+// One worker on the floor: it walks to its place, then sits at a desk or
+// stands in the lounge.
+function Person({
+  name,
+  shirt,
+  target,
+  seated,
+  selected,
+  dim,
+  sub,
+  tone,
+  label,
+  onClick,
+}: {
+  name: string;
+  shirt: string;
+  target: Pt;
+  seated: boolean;
+  selected: boolean;
+  dim: boolean;
+  sub: string;
+  tone: string;
+  label: string;
+  onClick: () => void;
+}) {
+  const { at, walking, duration } = useWalk(target);
+  return (
+    <g
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      aria-pressed={selected}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+      style={{
+        transform: `translate(${at.x}px, ${at.y}px)`,
+        transition: duration ? `transform ${duration}ms linear` : undefined,
+        cursor: "pointer",
+        outline: "none",
+      }}
+    >
+      <Figure
+        shirt={shirt}
+        seated={seated && !walking}
+        selected={selected}
+        dim={dim}
+        walking={walking}
+      />
+      <Label name={name} sub={sub} tone={tone} />
     </g>
   );
 }
@@ -124,7 +267,14 @@ function Desk({
   onClick: () => void;
 }) {
   return (
-    <g transform={`translate(${x} ${y}) scale(${scale})`} onClick={onClick} style={{ cursor: "pointer" }}>
+    <g
+      onClick={onClick}
+      style={{
+        cursor: "pointer",
+        transform: `translate(${x}px, ${y}px) scale(${scale})`,
+        transition: "transform 700ms ease",
+      }}
+    >
       <title>{title}</title>
       {/* table */}
       <rect
@@ -403,6 +553,19 @@ export default function OfficeView({
               <stop offset="100%" stopColor="#ffd97a" stopOpacity={0} />
             </radialGradient>
           </defs>
+          {/* a short bob and swinging legs while a worker walks */}
+          <style>{`
+            @keyframes office-step {
+              0%, 100% { transform: scale(1.2) translateY(0); }
+              50% { transform: scale(1.2) translateY(-1.8px); }
+            }
+            .office-walking { animation: office-step 0.5s ease-in-out infinite; }
+            @keyframes office-leg-swing {
+              0%, 100% { transform: translateX(-1.2px); }
+              50% { transform: translateX(1.2px); }
+            }
+            .office-legs { animation: office-leg-swing 0.5s ease-in-out infinite; }
+          `}</style>
           {/* floor */}
           <rect x={20} y={20} width={920} height={640} rx={16} fill={FLOOR} />
           <g stroke="#e8dfcd" strokeWidth={1}>
@@ -615,8 +778,7 @@ export default function OfficeView({
             const spot = LOUNGE_SPOTS[idleIndex % LOUNGE_SPOTS.length];
             const deskX = 60 + cellW * ((i % cols) + 0.5);
             const deskY = 90 + cellH * (Math.floor(i / cols) + 0.5);
-            const x = isIdle ? spot.x : deskX;
-            const y = isIdle ? spot.y : deskY + 34 * scale;
+            const target = isIdle ? { x: spot.x, y: spot.y } : { x: deskX, y: deskY + 34 * scale };
             const info = statusInfo(agent.status);
             const tone = STATUS_COLOR[info.tone] ?? STATUS_COLOR.info;
             const selected = selectedId === agent.agent_id;
@@ -625,34 +787,19 @@ export default function OfficeView({
                 ? `#${shortId(agent.current_task_id)}`
                 : agent.role_hint ?? "ready";
             return (
-              <g
+              <Person
                 key={agent.agent_id}
-                role="button"
-                tabIndex={0}
-                aria-label={`${agent.name}, ${info.label}`}
-                aria-pressed={selected}
+                name={agent.name}
+                shirt={SHIRTS[i % SHIRTS.length]}
+                target={target}
+                seated={!isIdle}
+                selected={selected}
+                dim={false}
+                sub={sub}
+                tone={tone}
+                label={`${agent.name}, ${info.label}`}
                 onClick={() => onSelect(agent.agent_id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelect(agent.agent_id);
-                  }
-                }}
-                style={{
-                  transform: `translate(${x}px, ${y}px)`,
-                  transition: "transform 900ms cubic-bezier(.4,0,.2,1)",
-                  cursor: "pointer",
-                  outline: "none",
-                }}
-              >
-                <Figure
-                  shirt={SHIRTS[i % SHIRTS.length]}
-                  seated={!isIdle}
-                  selected={selected}
-                  dim={false}
-                />
-                <Label name={agent.name} sub={sub} tone={tone} />
-              </g>
+              />
             );
           })}
 
