@@ -712,22 +712,65 @@ REJECTED_DIR = Path(tempfile.gettempdir()) / "dap-rejected"
 _PATCH_BLOCK = re.compile(
     r"^=== PATCH: *(?P<path>[^\s=]+) *===[ \t]*\r?\n(?P<body>.*?)^=== END PATCH ===",
     re.DOTALL | re.MULTILINE)
-_HUNK = re.compile(
-    r"^<<<<<<< SEARCH[ \t]*\r?\n(?P<old>.*?)^=======[ \t]*\r?\n(?P<new>.*?)^>>>>>>> REPLACE[ \t]*$",
-    re.DOTALL | re.MULTILINE)
+_SEARCH_START = re.compile(r"^<<<<<<< SEARCH[ \t]*\r?\n", re.MULTILINE)
+_SEARCH_SPLIT = re.compile(r"^=======[ \t]*\r?\n", re.MULTILINE)
+_REPLACE_END = re.compile(r"^>>>>>>> REPLACE[ \t]*$", re.MULTILINE)
+
+
+def _hunks(body: str) -> list[tuple[str, str]]:
+    """The (old, new) pairs of one PATCH block; the closing marker is optional."""
+    starts = list(_SEARCH_START.finditer(body))
+    if not starts:
+        raise ValueError("no <<<<<<< SEARCH ... >>>>>>> REPLACE part")
+    hunks: list[tuple[str, str]] = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(body)
+        part = body[start.end():end]
+        split = _SEARCH_SPLIT.search(part)
+        if not split:
+            raise ValueError("a SEARCH part has no ======= line before the new lines")
+        new = part[split.end():]
+        closing = _REPLACE_END.search(new)
+        if closing:
+            new = new[:closing.start()]
+        hunks.append((part[:split.start()], new))
+    return hunks
 
 PATCH_FORMAT = (
     "Fix it with the smallest change. Answer with PATCH blocks, one per file you change:\n"
     "=== PATCH: <path> ===\n"
     "<<<<<<< SEARCH\n"
-    "<the exact lines to replace, copied from your file>\n"
+    "<a few exact lines to replace, copied from your file (at most 10 lines)>\n"
     "=======\n"
     "<the new lines>\n"
     ">>>>>>> REPLACE\n"
     "=== END PATCH ===\n"
-    "One PATCH block may hold several SEARCH/REPLACE parts, applied in order. Write no "
-    "other text than the SUMMARY line and the PATCH blocks, no Markdown fences."
+    "One PATCH block may hold several SEARCH/REPLACE parts, applied in order; never put "
+    "a whole file in SEARCH. Write no other text than the SUMMARY line and the PATCH "
+    "blocks, no Markdown fences."
 )
+
+
+_FILE_START = re.compile(r"^=== FILE: *(?P<path>[^\s=]+) *===[ \t]*\r?\n", re.MULTILINE)
+
+
+def _salvage_answer(text: str) -> DapTaskOutput | None:
+    """The files of a cut-off answer, the last one as far as it was written.
+
+    Only used as the base of a PATCH correction: the truncated file is never saved,
+    but the model can patch the lines it already wrote instead of writing them again.
+    """
+    starts = list(_FILE_START.finditer(text))
+    if not starts:
+        return None
+    files: dict[str, str] = {}
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        body = re.split(r"^=== END FILE ===", text[start.end():end], maxsplit=1, flags=re.MULTILINE)[0]
+        files[start["path"]] = clean_content(body)
+    return DapTaskOutput(summary="(base of the correction)",
+                         files=[GeneratedFile(path=path, content=content)
+                                for path, content in files.items()])
 
 
 def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
@@ -747,17 +790,16 @@ def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
             raise ValueError(f"a PATCH block names {path}, which is not one of your files: "
                              f"{', '.join(sorted(files))}")
         content = files[path]
-        hunks = list(_HUNK.finditer(block["body"]))
-        if not hunks:
-            raise ValueError(f"the PATCH block of {path} has no <<<<<<< SEARCH ... "
-                             ">>>>>>> REPLACE part")
-        for hunk in hunks:
-            old, new = hunk["old"], hunk["new"]
-            if old not in content:
+        for old, new in _hunks(block["body"]):
+            if old in content:
+                content = content.replace(old, new, 1)
+            elif old.rstrip("\n") and old.rstrip("\n") in content:
+                # Only the last line break differs (often at the end of a file).
+                content = content.replace(old.rstrip("\n"), new.rstrip("\n"), 1)
+            else:
                 raise ValueError(
                     f"the SEARCH lines were not found in {path}: copy them exactly from "
                     "the file you wrote (same spaces and line breaks)")
-            content = content.replace(old, new, 1)
         files[path] = content
         changed.append(path)
     summary = _SUMMARY.search(text)
@@ -795,6 +837,7 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
     problem = previous = ""
     repeated = False
     last_output: DapTaskOutput | None = None
+    last_text = ""
     for round_number in range(1 + FIX_ROUNDS):
         if cancel_requested():
             raise TaskCanceled("cancelled by the user")
@@ -812,9 +855,12 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
                     answer.completion_tokens, answer.duration_ms / 1000)
         output = None
         try:
-            # A correction may patch the last answer instead of writing the files again.
-            output = (_read_patches(answer.text, last_output)
-                      if round_number and last_output is not None else None)
+            # A correction may patch the last answer instead of writing the files again;
+            # when that answer was cut off, its written part is still a usable base.
+            base = last_output
+            if round_number and base is None and last_text:
+                base = _salvage_answer(last_text)
+            output = _read_patches(answer.text, base) if round_number and base else None
             if output is None:
                 output = _read_answer(answer.text, payload)
             check_output(payload, output)
@@ -823,8 +869,19 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
             problem = verify(payload, output) or ""
         except (ValueError, json.JSONDecodeError) as exc:
             problem = str(exc)
+            # One FILE block whose only fault is the missing closing marker: keep it and
+            # let verify() judge the content, instead of paying a whole new answer.
+            salvaged = _salvage_answer(answer.text) if "no '=== END FILE ==='" in problem else None
+            if salvaged is not None and len(salvaged.files) == 1:
+                output = salvaged
+                try:
+                    check_output(payload, output)
+                    problem = verify(payload, output) or ""
+                except ValueError as inner:
+                    problem = str(inner)
         if output is not None:
             last_output = output
+        last_text = answer.text
         last_round = round_number == FIX_ROUNDS
         if not problem or (last_round and problem.startswith(TESTS_FAIL)):
             output.prompt_tokens, output.completion_tokens = prompt_tokens, completion_tokens
