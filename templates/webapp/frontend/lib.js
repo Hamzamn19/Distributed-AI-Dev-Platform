@@ -83,7 +83,7 @@ const BADGE_WORDS = {
 };
 
 function colorBadge(html) {
-  if (!html.includes('class="badge"')) return html;
+  if (typeof html !== "string" || !html.includes('class="badge"')) return html;
   return html.replace(/<span class="badge">([^<]+)<\/span>/g, (match, text) => {
     const word = text.trim().toLowerCase();
     const kind = Object.keys(BADGE_WORDS).find((k) =>
@@ -164,7 +164,8 @@ function setupSectionNav() {
   });
   document.querySelectorAll(".content section[id]").forEach((section) => scrollspy.observe(section));
   const initial = location.hash.slice(1);
-  show(initial || "dashboard");
+  const known = new Set(["dashboard", ...sections.map((section) => section.id)]);
+  show(known.has(initial) ? initial : "dashboard");  // an unknown hash shows the dashboard
 }
 // lib.js is loaded after the shell markup, so the sections exist: initialize at once,
 // and again on DOMContentLoaded for pages that load it earlier.

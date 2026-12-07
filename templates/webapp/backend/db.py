@@ -12,6 +12,7 @@ The tests point DB_PATH at a file of their own before the app starts.
 """
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 DB_PATH = Path(__file__).resolve().parent.parent / "app.db"
@@ -25,17 +26,17 @@ def connect() -> sqlite3.Connection:
 
 
 def fetch_all(sql: str, params: tuple = ()) -> list[dict]:
-    with connect() as connection:
+    with closing(connect()) as connection:
         return [dict(row) for row in connection.execute(sql, params)]
 
 
 def fetch_one(sql: str, params: tuple = ()) -> dict | None:
-    with connect() as connection:
+    with closing(connect()) as connection:
         row = connection.execute(sql, params).fetchone()
         return dict(row) if row else None
 
 
 def execute(sql: str, params: tuple = ()) -> int:
-    with connect() as connection:
+    with closing(connect()) as connection, connection:  # commit, then close
         cursor = connection.execute(sql, params)
         return cursor.lastrowid if sql.lstrip().upper().startswith("INSERT") else cursor.rowcount
