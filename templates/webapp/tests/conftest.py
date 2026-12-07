@@ -1,6 +1,6 @@
 """Ready test setup of the generated application. Not written by the agents.
 
-Every test run gets a fresh database file of its own (never app.db), and the
+Every test gets a fresh database file of its own (never app.db), and the
 `client` fixture, so a test may use the `client` of test_app.py directly or ask
 for it as a parameter:
 
@@ -32,8 +32,9 @@ def client() -> TestClient:
 
 @pytest.fixture(autouse=True)
 def tables() -> None:
-    """The tables exist before every test, even when a test file points db.DB_PATH at
-    another file of its own (init_db() may run any number of times)."""
+    """Every test starts from an empty database with the sample data, so a test that
+    leaves a table occupied or a book borrowed cannot break the next one."""
     from backend import database
 
+    db.DB_PATH.unlink(missing_ok=True)
     database.init_db()
