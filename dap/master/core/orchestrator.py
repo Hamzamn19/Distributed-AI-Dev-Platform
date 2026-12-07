@@ -638,7 +638,10 @@ def _retry_on_other_agent(run: _Run, task: Task, agent_id: str | None,
     """
     with _running_lock:
         cancelled = run.project_id in _cancelled
-    worker_failure = sent is not None or error.startswith("could not send")
+    # The same worker-level failures that _failure_kind knows: a worker that
+    # became unreachable mid-task (sent is None then) is retried too.
+    worker_failure = sent is not None or error.startswith(
+        ("could not send", "timeout", "worker unreachable"))
     if cancelled or error == CANCELLED or not worker_failure \
             or task.attempt >= MAX_TASK_ATTEMPTS:
         return False

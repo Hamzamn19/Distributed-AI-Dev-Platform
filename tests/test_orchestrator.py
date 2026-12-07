@@ -221,6 +221,24 @@ def test_an_unreachable_worker_fails_the_task_after_three_tries(db):
     assert fake.tasks["remote-0"][1] == 3
 
 
+def test_a_worker_that_becomes_unreachable_is_retried_on_another(db):
+    agent("a1"), agent("a2")
+    pid, _ = project(("db", TaskType.DATABASE, [], "a1"))
+    fake = FakeA2A()
+    answer = fake.get_task
+
+    def get_task(url, remote_id, token):
+        if url == "http://a1:9000":
+            raise A2AError("worker not reachable")
+        return answer(url, remote_id, token)
+
+    fake.get_task = get_task
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    task = repositories.list_tasks(pid)[0]
+    assert task.attempt == 2
+    assert task.assigned_agent_id == "a2"
+
+
 def test_an_offline_agent_is_replaced_by_an_online_one(db):
     agent("gone"), agent("here")
     repositories.touch_heartbeat("gone", AgentStatus.OFFLINE, None)
