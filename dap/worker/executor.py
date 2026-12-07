@@ -1081,6 +1081,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
     repeated = False
     last_output: DapTaskOutput | None = base
     last_good: DapTaskOutput | None = None
+    last_good_text = ""
     last_text = ""
     rounds = (FIX_ROUNDS_HARD if payload.type in (TaskType.DATABASE, TaskType.TESTING)
               else FIX_ROUNDS)
@@ -1104,7 +1105,9 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         try:
             # A correction may patch the last answer instead of writing the files again;
             # when that answer was cut off, its written part is still a usable base.
-            base = last_output
+            # A broken correction never replaces the last good file: the next patch
+            # starts from what really worked.
+            base = last_good or last_output
             if round_number and base is None and last_text:
                 base = _salvage_answer(last_text)
             # A full FILE answer wins over a patch: the model chose to rewrite.
@@ -1134,6 +1137,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                                 + ", ".join(gone) + ". Keep every table written so far "
                                 "and only add the new one")
             last_good = output
+            last_good_text = answer.text
             if cancel_requested():
                 raise TaskCanceled("cancelled by the user")
             problem = verify(payload, output) or ""
@@ -1174,15 +1178,18 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         cause = hint(problem)
         same = ("\nYour answer was exactly the same as your previous one, so the problem is "
                 "still there: change the failing line." if repeated else "")
-        # Only the last answer goes back, so the conversation does not grow every round.
-        messages = [*first, {"role": "assistant", "content": answer.text}, {
+        # Only the last good answer goes back, so the conversation does not grow and a
+        # broken correction is not repeated: the model sees its last working file.
+        messages = [*first, {"role": "assistant", "content": last_good_text or answer.text}, {
             "role": "user",
             "content": f"Your files have this problem:\n{problem}\n"
                        f"{cause + chr(10) if cause else ''}{same}\n"
                        f"You may change only {', '.join(payload.target_files)}. "
                        f"{format_hint}",
         }]
-    if accept_partial and last_good is not None:
+    if accept_partial and last_good is not None and problem.startswith(TESTS_FAIL):
+        # Only a failing test is kept (it states a requirement the app may break):
+        # a file that does not run is never accepted.
         last_good.prompt_tokens, last_good.completion_tokens = prompt_tokens, completion_tokens
         last_good.duration_ms = duration_ms
         first_line = problem.splitlines()[0] if problem else "no answer"

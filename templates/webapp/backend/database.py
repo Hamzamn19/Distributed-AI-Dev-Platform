@@ -33,10 +33,19 @@ from backend.db import connect, execute, fetch_all, fetch_one
 
 def init_db() -> None:
     """Create the tables of the application and add sample data to empty tables."""
-    # One execute("CREATE TABLE IF NOT EXISTS <things> (...)") per table, then for example:
+    # Call execute() directly, one complete statement at a time (it opens its own
+    # connection; never write `with connect()` around the tables of init_db):
+    #     execute(
+    #         "CREATE TABLE IF NOT EXISTS <things> ("
+    #         "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+    #         "name TEXT NOT NULL, "
+    #         "status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')))"
+    #     )
+    # The last column ends with `)"`: the bracket of CREATE TABLE, then the quote.
+    # A missing bracket is the most common error: sqlite3 answers "incomplete input".
+    # Then the sample data, one table at a time:
     #     if not fetch_one("SELECT id FROM <things> LIMIT 1"):
     #         execute("INSERT INTO <things> (<field>, ...) VALUES (?, ...)", (<value>, ...))
-    # execute(sql, params) and fetch_*(sql, params) open their own connection: never pass one.
 
 
 # list_<things>, get_<thing>, add_<thing>, update_<thing>, delete_<thing> for every table,

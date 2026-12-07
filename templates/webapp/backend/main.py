@@ -19,6 +19,11 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
   and GET /api/stats answering counts for the dashboard, for example {"<things>": 12}.
 - Request bodies are pydantic models with Field(...) limits (min_length, ge, le) and
   sensible defaults; one <Thing>In model per table is used for POST and PUT.
+- Every CHECK or allowed value of database.py (for example status IN ('open', 'paid'))
+  is validated in the pydantic model too (Literal[...] or the same values): a value the
+  database would refuse must answer 400, never reach SQLite (that is a 500).
+- A literal route (for example /api/<things>/export.csv) is declared BEFORE
+  /api/<things>/{id}: FastAPI matches in declaration order and {id} catches it first.
 - A ValueError from database.py becomes HTTP 400 {"detail": "..."} by itself (handler
   below): do not catch it in the routes.
 """

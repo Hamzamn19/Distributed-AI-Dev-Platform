@@ -32,7 +32,9 @@
         name= the API field names, the right type (text, number, date, email, select,
         textarea, checkbox) and required where needed, a hidden <input name="id"> for
         editing, a submit button and a <button type="button" class="secondary"
-        data-reset>Cancel</button>;
+        data-reset>Cancel</button>. Every required field of the create model is in the
+        form, including a <select name="<thing>_id"> for every linked record (fill it
+        from the list route): a missing field makes the create answer 422;
       and an empty <div id="list-<things>"></div> for the table.
   - Interface text in English; the page title and <h1> name the application.
 
