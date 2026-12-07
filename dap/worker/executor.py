@@ -591,16 +591,25 @@ def _path_matches(page_path: str, route: str) -> bool:
     return True
 
 
-def check_frontend(page: str, main_source: str) -> str | None:
-    """The page calls only routes of main.py and looks up only ids it has.
+def _router_routes(source: str) -> set[str]:
+    """The paths of an APIRouter module: its prefix joined with every @router route."""
+    prefix = re.search(r'APIRouter\([^)]*prefix="([^"]*)"', source)
+    start = prefix.group(1) if prefix else ""
+    return {start + match.group(1)
+            for match in re.finditer(r'@router\.(?:get|post|put|delete)\("([^"]+)"\)', source)}
 
-    The page is read as a browser reads it (_Page): comments are left out (the
-    template's own comments show example paths), and so are template placeholders
-    such as /api/<things>.
+
+def check_frontend(page: str, main_source: str, extra_source: str = "") -> str | None:
+    """The page calls only routes of the application and looks up only ids it has.
+
+    extra_source holds the ready router modules (auth.py and friends): their routes
+    count too, so a page may call /api/auth/me even though main.py only includes
+    the router.
     """
     parsed = _Page(page)
     code = _JS_COMMENTS.sub("", "\n".join(parsed.scripts))
     route_paths = [p.split("?")[0] for p in _ROUTE.findall(main_source)]
+    route_paths += sorted(_router_routes(extra_source))
     unknown = []
     for raw in _API_PATH.findall(code):
         if "<" in raw:
@@ -715,7 +724,9 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
             if problem:
                 return problem
         if "frontend/index.html" in written:
-            problem = check_frontend(text("frontend/index.html"), text("backend/main.py"))
+            extra = "\n".join(text(path.relative_to(root).as_posix())
+                              for path in sorted(root.glob("backend/*.py")))
+            problem = check_frontend(text("frontend/index.html"), text("backend/main.py"), extra)
             if problem:
                 return problem
         if "tests/test_app.py" in written:

@@ -526,3 +526,13 @@ def test_a_rejected_answer_is_kept_for_a_person_to_read(real_mode):
     executor.execute(payload())
     kept = executor.REJECTED_DIR / "t-answer1.txt"
     assert "=== FILE: backend/main.py ===" in kept.read_text(encoding="utf-8")
+
+
+def test_the_page_may_call_the_ready_router_routes():
+    main = "from backend import auth\napp.include_router(auth.router)\n"
+    auth = ('router = APIRouter(prefix="/api/auth")\n'
+            '@router.post("/login")\ndef login():\n    pass\n'
+            '@router.get("/me")\ndef me():\n    pass\n')
+    page = '<script>fetch("/api/auth/me"); fetch("/api/auth/login", {method: "POST"});</script>'
+    assert executor.check_frontend(page, main) is not None  # unknown without the router
+    assert executor.check_frontend(page, main, auth) is None
