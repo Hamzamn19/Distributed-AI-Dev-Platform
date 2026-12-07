@@ -198,12 +198,21 @@ AREA: dict[TaskType, str] = {
 
 
 def _with_features(cards: list[TaskCreate], chosen: list[str]) -> list[TaskCreate]:
-    """Every card with the integration text of its area, when feature packs are chosen."""
+    """Every card with the integration text of its area, when feature packs are chosen.
+
+    Only the last card of each file gets the text: it starts from the file the
+    earlier cards wrote, so the integration lines are added exactly once.
+    """
     if not chosen:
         return cards
+    last_of_type: dict[TaskType, str] = {}
+    for card in cards:
+        last_of_type[card.type] = card.id
     out = []
     for card in cards:
-        text = feature_packs.instructions(chosen, AREA.get(card.type, ""))
+        text = ""
+        if last_of_type[card.type] == card.id:
+            text = feature_packs.instructions(chosen, AREA.get(card.type, ""))
         out.append(card.model_copy(update={
             "description": card.description + (f"\n\n{text}" if text else "")}))
     return out

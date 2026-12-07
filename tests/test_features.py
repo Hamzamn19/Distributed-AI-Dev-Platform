@@ -32,7 +32,7 @@ def test_pack_files_are_ready_modules():
 
 def test_instructions_are_per_area():
     assert "include_router(auth.router)" in features.instructions(["auth"], "backend")
-    assert "init_auth" not in features.instructions(["auth"], "backend")
-    assert "init_auth" in features.instructions(["auth"], "database")
+    assert "init_auth" in features.instructions(["auth"], "backend")
+    assert features.instructions(["auth"], "database") == ""
     assert features.instructions([], "backend") == ""
     assert features.instructions(["dark_mode"], "backend") == ""  # no backend part

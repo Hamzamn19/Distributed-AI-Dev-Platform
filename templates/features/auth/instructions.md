@@ -3,15 +3,11 @@
 `backend/auth.py` and `frontend/login.html` are ready files, already in the project.
 Your job is only to wire them.
 
-## database
-
-- At the top of `backend/database.py`, after the existing imports: `from backend import auth`.
-- At the end of `init_db()`, after every application table: call `auth.init_auth()`.
-
 ## backend
 
 - At the top of `backend/main.py`: `from backend import auth`.
-- After `app = FastAPI(...)`: `app.include_router(auth.router)`.
+- After `app = FastAPI(...)`: `app.include_router(auth.router)` and then
+  `auth.init_auth()` once (it creates its tables; do it at startup, never inside a route).
 - Keep every route you write; the auth routes live under `/api/auth`.
 
 ## frontend

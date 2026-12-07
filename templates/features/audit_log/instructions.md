@@ -2,14 +2,11 @@
 
 `backend/audit.py` is a ready file, already in the project.
 
-## database
-
-- At the top of `backend/database.py`: `from backend import audit`.
-- At the end of `init_db()`, after the application tables: `audit.init_audit()`.
-
 ## backend
 
 - At the top of `backend/main.py`: `from backend import audit`.
+- After `app = FastAPI(...)`: `audit.init_audit()` once (it creates its table; do it at
+  startup, never inside a route).
 - Add one route:
   `@app.get("/api/audit")` with `def audit_entries(): return audit.list_log()`
 - In every POST, PUT and DELETE route, after the change succeeded:
