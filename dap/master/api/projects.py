@@ -47,6 +47,7 @@ Rules:
   {"detail": "..."} error, set the project status to "failed", never crash.
 """
 
+import json
 import logging
 import subprocess
 import sys
@@ -90,6 +91,18 @@ def _failing_tests(project_id: str) -> list[str]:
     if done.returncode == 0:
         return []
     return [line for line in done.stdout.splitlines() if line.startswith("FAILED")][:10]
+
+
+def _acceptance_failures(project_id: str) -> list[str]:
+    """The failed checks of the last acceptance report (empty when it is clean or absent)."""
+    path = integrator.project_dir(project_id) / "acceptance.json"
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [f"{check.get('record') or 'application'} {check.get('step')}: "
+            f"{check.get('detail')}"[:200]
+            for check in report.get("checks", []) if check.get("result") == "fail"][:15]
 
 
 @router.post("", response_model=Project, status_code=201)
@@ -352,9 +365,11 @@ def escalate_project(project_id: str) -> Project:
     tasks = repositories.list_tasks(project_id)
     failed = [task for task in tasks if task.status == TaskStatus.FAILED]
     failing_tests = _failing_tests(project_id)
-    if not failed and not failing_tests:
+    acceptance_failures = _acceptance_failures(project_id)
+    if not failed and not failing_tests and not acceptance_failures:
         raise HTTPException(status_code=409,
-                            detail="Nothing to escalate: no failed task and the tests pass")
+                            detail="Nothing to escalate: no failed task, the tests pass "
+                                   "and the acceptance check is clean")
     problems = []
     for task in failed:
         last = [r for r in results.list_task_results(task.id) if not r.success]
@@ -364,6 +379,9 @@ def escalate_project(project_id: str) -> Project:
             problems.append(f"{task.title}: failed")
     if failing_tests:
         problems.append("The generated tests fail: " + "; ".join(failing_tests))
+    if acceptance_failures:
+        problems.append("The master's acceptance check fails: "
+                        + "; ".join(acceptance_failures))
     instruction = ("The run failed. Repair the application and keep every part that works. "
                    "Problems: " + " | ".join(problems))[:2000]
     finished = [task.id for task in tasks if task.status == TaskStatus.COMPLETED]

@@ -117,6 +117,7 @@ try:
     ok = page.status_code == 200 and "<html" in page.text.lower()
     add(None, "page", "pass" if ok else "fail", f"GET / -> {page.status_code}")
 except Exception as exc:
+    page = None
     add(None, "page", "fail", f"GET / -> {type(exc).__name__}: {exc}")
 call(None, "stats", "GET", "/api/stats", (200,))
 
@@ -126,9 +127,11 @@ except Exception as exc:
     add(None, "routes", "fail", f"GET /openapi.json -> {type(exc).__name__}: {exc}")
     finish()
 paths = schema.get("paths", {})
+expected = set(json.loads(sys.argv[1]))
 found = [m.group(1) for p in paths if (m := re.fullmatch(r"/api/([a-z][a-z0-9_]*)", p))
          and m.group(1) != "stats" and "get" in paths[p]]
-for name in json.loads(sys.argv[1]):
+record_names = list(found)  # the record loop below reuses the name "found" for a bool
+for name in expected:
     if name not in found:
         add(name, "routes", "fail", f"no GET /api/{name} route for this record of the plan")
 
@@ -219,6 +222,10 @@ def body_for(path, method):
 for name in found:
     steps = ["list", "search", "create", "get", "update", "delete", "gone"]
     base = f"/api/{name}"
+    if name not in expected and "post" not in paths.get(base, {}):
+        # A helper route (the audit log, a report), not a record: no CRUD expected.
+        outcome, response = call(name, "list", "GET", base, (200,))
+        continue
     outcome, response = call(name, "list", "GET", base, (200,))
     if outcome == "pass" and not isinstance(response.json(), list):
         result["checks"][-1].update(result="fail", detail=f"GET {base} answers no list")
@@ -285,6 +292,37 @@ for name in found:
     else:
         add(name, "delete", "fail", f"no DELETE {item} route")
         skip(name, ["gone"])
+
+# The page's own forms: what the browser sends must be accepted by the API. The
+# earlier checks used bodies the master built from the schema; this one uses the
+# field names of the page, so a form that posts the wrong fields is caught too.
+for table, inner in re.findall(r'<form[^>]*id="form-([a-z_]+)"[^>]*>(.*?)</form>',
+                               page.text if page is not None else "", re.S | re.I):
+    if table not in record_names:
+        continue
+    fields = re.findall(r'<(?:input|select|textarea)[^>]*name="([^"]+)"', inner, re.I)
+    operation = paths.get(f"/api/{table}", {}).get("post", {})
+    model = follow(operation.get("requestBody", {}).get("content", {})
+                   .get("application/json", {}).get("schema", {}))
+    properties = model.get("properties", {})
+    body = {field: (value(field, properties[field]) if field in properties
+                    else "Check value")
+            for field in fields if field != "id"}
+    try:
+        response = client.post(f"/api/{table}", json=body)
+    except Exception as exc:
+        add(table, "form", "fail", f"the page form crashes: {type(exc).__name__}: {exc}")
+        continue
+    if response.status_code in (200, 201):
+        add(table, "form", "pass",
+            f"the page's form POST /api/{table} with {sorted(body)} -> {response.status_code}")
+    elif response.status_code == 400:
+        add(table, "form", "rule",
+            f"the page's form POST /api/{table} -> 400 {response.text[:120]}")
+    else:
+        add(table, "form", "fail",
+            f"the page's form POST /api/{table} with {sorted(body)} -> "
+            f"{response.status_code} {response.text[:160]}")
 
 # The generated test suite is part of the result: the app may start and still
 # break its own tests. A failure is reported, not fatal (the project's rules say

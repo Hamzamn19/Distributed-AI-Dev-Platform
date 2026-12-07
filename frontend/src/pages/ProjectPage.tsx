@@ -247,6 +247,8 @@ export default function ProjectPage() {
   const testsFail = acceptance?.tests
     ? !acceptance.tests.ok
     : Boolean(metrics?.tasks.some((row) => row.tests && !row.tests.ok));
+  const acceptanceFails = Boolean(acceptance && acceptance.started && acceptance.failed > 0);
+  const canEscalate = failedTasks.length > 0 || testsFail || acceptanceFails;
   const hasTasks = tasks.length > 0;
   const hasAssignments = tasks.some((t) => t.assigned_agent_id);
   const running = tasks.some((t) => t.status === "in_progress") || ["decomposing", "integrating"].includes(project.status);
@@ -400,7 +402,7 @@ export default function ProjectPage() {
         </Card>
       )}
 
-      {(failedTasks.length > 0 || testsFail) && !running && (
+      {canEscalate && !running && (
         <section className="card flex flex-wrap items-center justify-between gap-4 p-4 sm:p-5" style={{ borderLeft: "4px solid", borderLeftColor: fg("bad") }}>
           <div className="min-w-0 max-w-3xl">
             <p className="text-xs font-medium uppercase tracking-wide" style={{ color: fg("bad") }}>
@@ -409,7 +411,7 @@ export default function ProjectPage() {
             <p className="mt-0.5 text-lg font-semibold text-ink">
               {failedTasks.length > 0
                 ? `${failedTasks.length} step${failedTasks.length > 1 ? "s" : ""} failed`
-                : "The generated tests fail"}
+                : testsFail ? "The generated tests fail" : "The master check found failures"}
             </p>
             <p className="mt-1 text-sm text-muted">
               The ladder's next step: one revision task that gets the errors of every failed step and repairs the application.

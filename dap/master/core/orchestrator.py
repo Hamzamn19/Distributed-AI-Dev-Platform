@@ -88,6 +88,7 @@ from dap.shared.schemas import (
     DapTaskPayload,
     GeneratedFile,
     Task,
+    TaskCreate,
     TaskResult,
     first_data,
 )
@@ -253,6 +254,55 @@ class _Run:
     locks: dict[str, str] = field(default_factory=dict)
 
 
+def _drive(run: _Run, poll: float) -> None:
+    """Send and follow the tasks until nothing waits and nothing runs."""
+    while run.waiting or run.sent:
+        with _running_lock:
+            stop = run.project_id in _cancelled
+        if stop:
+            for task_id, sent in list(run.sent.items()):
+                try:  # A2A CancelTask: stop the model on the worker, best effort
+                    run.client.cancel_task(sent.agent.a2a_url, sent.remote_id, run.token)
+                except a2a_client.A2AError:
+                    pass
+                _fail(run, repositories.get_task(task_id), sent.agent.agent_id, CANCELLED, sent)
+            for task in list(run.waiting.values()):
+                _fail(run, task, task.assigned_agent_id, CANCELLED)
+            run.sent.clear()
+            run.waiting.clear()
+            break
+        before = len(run.waiting)
+        _send_ready_tasks(run)
+        if not run.sent and len(run.waiting) == before:
+            # Nothing runs and nothing can start: a dependency will never finish.
+            for task in list(run.waiting.values()):
+                del run.waiting[task.id]
+                _fail(run, task, task.assigned_agent_id, "dependency never finished")
+            break
+        _poll_sent_tasks(run)
+        if run.waiting or run.sent:
+            time.sleep(poll)
+
+
+def _auto_revision(run: _Run, report: dict) -> Task | None:
+    """One revision card with the failed checks of the acceptance report."""
+    problems = [f"{check['record'] or 'application'} {check['step']}: {check['detail']}"
+                for check in report.get("checks", []) if check["result"] == "fail"][:15]
+    if not problems:
+        return None
+    instruction = ("The application is built but the master's acceptance check fails. "
+                   "Repair the application and keep every part that works. Problems: "
+                   + " | ".join(problems))[:2000]
+    finished = [task.id for task in repositories.list_tasks(run.project_id)
+                if task.status == TaskStatus.COMPLETED]
+    results.record_event("auto_revision", instruction, project_id=run.project_id)
+    return repositories.create_tasks(run.project_id, [TaskCreate(
+        id=str(uuid.uuid4()), title="Automatic repair: the acceptance check",
+        description=f"Follow-up request from the acceptance check: {instruction}",
+        type=TaskType.REVISION, depends_on=finished,
+        target_files=followup.revision_files(run.project_id))])[0]
+
+
 def run_project(project_id: str, *, client=a2a_client, poll_interval: float | None = None,
                 task_timeout: float | None = None) -> ProjectStatus:
     """Send, follow and collect every task of the project; return the final status."""
@@ -287,40 +337,32 @@ def run_project(project_id: str, *, client=a2a_client, poll_interval: float | No
     repositories.mark_stale_agents_offline(settings.heartbeat_timeout_sec)
     logger.info("Run %s of project %s: %d tasks", run.run_id, project_id, len(run.waiting))
 
-    while run.waiting or run.sent:
-        with _running_lock:
-            stop = project_id in _cancelled
-        if stop:
-            for task_id, sent in list(run.sent.items()):
-                try:  # A2A CancelTask: stop the model on the worker, best effort
-                    run.client.cancel_task(sent.agent.a2a_url, sent.remote_id, run.token)
-                except a2a_client.A2AError:
-                    pass
-                _fail(run, repositories.get_task(task_id), sent.agent.agent_id, CANCELLED, sent)
-            for task in list(run.waiting.values()):
-                _fail(run, task, task.assigned_agent_id, CANCELLED)
-            run.sent.clear()
-            run.waiting.clear()
-            break
-        before = len(run.waiting)
-        _send_ready_tasks(run)
-        if not run.sent and len(run.waiting) == before:
-            # Nothing runs and nothing can start: a dependency will never finish.
-            for task in list(run.waiting.values()):
-                del run.waiting[task.id]
-                _fail(run, task, task.assigned_agent_id, "dependency never finished")
-            break
-        _poll_sent_tasks(run)
-        if run.waiting or run.sent:
-            time.sleep(poll)
-
-    repositories.set_project_status(project_id, ProjectStatus.INTEGRATING)
-    done = bool(run.status) and all(s == TaskStatus.COMPLETED for s in run.status.values())
-    if done:
+    _drive(run, poll)
+    accepted = False
+    auto_repaired = False
+    while True:
+        repositories.set_project_status(project_id, ProjectStatus.INTEGRATING)
+        all_done = bool(run.status) and all(
+            state == TaskStatus.COMPLETED for state in run.status.values())
+        if not all_done:
+            break  # a task failed: the project fails; the escalation is the human's next step
         report = acceptance.check(project_id, acceptance.expected_records(tasks))
         results.record_event("acceptance", report["summary"], project_id=project_id)
-        done = report["started"]
-    final = ProjectStatus.COMPLETED if done else ProjectStatus.FAILED
+        if report["started"] and report["failed"] == 0:
+            accepted = True
+            break
+        if auto_repaired:
+            break  # one automatic repair per run: no endless loop
+        auto_repaired = True
+        revision = _auto_revision(run, report)
+        if revision is None:
+            break
+        repositories.set_project_status(project_id, ProjectStatus.IN_PROGRESS)
+        run.waiting[revision.id] = revision
+        run.status[revision.id] = TaskStatus.PENDING
+        tasks = repositories.list_tasks(project_id)
+        _drive(run, poll)
+    final = ProjectStatus.COMPLETED if accepted else ProjectStatus.FAILED
     repositories.set_project_status(project_id, final)
     logger.info("Run %s of project %s finished: %s", run.run_id, project_id, final.value)
     return final

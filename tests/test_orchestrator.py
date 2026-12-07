@@ -448,3 +448,29 @@ def test_a_retry_gets_the_error_of_the_earlier_attempt(db):
     (task,) = repositories.list_tasks(pid)
     assert task.failure_kind == "worker"
     assert task.lessons  # what failed is kept for the next attempt
+
+
+def test_a_failed_acceptance_runs_one_automatic_revision(db, monkeypatch):
+    agent("a1"), agent("a2")
+    pid, _ = project(*APP)
+    one_fail = {**STARTED, "summary": "2 of 3 checks passed", "passed": 2, "failed": 1,
+                "checks": [{"record": "items", "step": "create", "result": "fail",
+                            "detail": "POST /api/items -> 500"}]}
+    reports = iter([one_fail, dict(STARTED)])
+    monkeypatch.setattr(acceptance, "check", lambda pid, records=(): dict(next(reports)))
+    fake = FakeA2A()
+    assert orchestrator.run_project(pid, client=fake,
+                                    poll_interval=0) == ProjectStatus.COMPLETED
+    assert any(payload.type == TaskType.REVISION for _, payload in fake.sent)
+
+
+def test_a_second_failed_acceptance_fails_the_project_after_one_revision(db, monkeypatch):
+    agent("a1"), agent("a2")
+    pid, _ = project(*APP)
+    bad = {**STARTED, "summary": "2 of 3 checks passed", "passed": 2, "failed": 1,
+           "checks": [{"record": "items", "step": "create", "result": "fail",
+                       "detail": "POST /api/items -> 500"}]}
+    monkeypatch.setattr(acceptance, "check", lambda pid, records=(): dict(bad))
+    fake = FakeA2A()
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.FAILED
+    assert len([p for _, p in fake.sent if p.type == TaskType.REVISION]) == 1

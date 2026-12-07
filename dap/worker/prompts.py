@@ -41,8 +41,11 @@ GUIDE: dict[TaskType, str] = {
         "with search, get, create, update, delete, one route per action of the requirement "
         "and GET /api/stats. Pass the ?search= query parameter of the list routes on to the "
         "list function (def list_<things>(search: str | None = None)). Validate input with "
-        "pydantic Field limits. Call only functions that backend/database.py really "
-        "defines, with their exact parameters."
+        "pydantic Field limits. Every CHECK constraint or allowed value of database.py (for "
+        "example CHECK (status IN ('open', 'paid'))) must also be validated in the pydantic "
+        "model (Literal[...] or the same values), so a bad value answers 400, never a 500. "
+        "Call only functions that backend/database.py really defines, with their exact "
+        "parameters."
     ),
     TaskType.FRONTEND: (
         "Write a clear, modern one-page interface in plain HTML and JavaScript (no build "
