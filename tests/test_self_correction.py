@@ -567,3 +567,14 @@ def test_the_schema_is_written_one_table_per_answer(real_mode):
     assert "CREATE TABLE IF NOT EXISTS patients" in result.files[0].content
     assert "CREATE TABLE IF NOT EXISTS doctors" in result.files[0].content
     assert "2 of 2 tables written" in result.summary
+
+
+def test_a_literal_route_after_a_parameterized_one_is_sent_back():
+    main = ('@app.get("/api/items/{item_id}")\ndef one(item_id: int):\n    return {}\n'
+            '@app.get("/api/items/export.csv")\ndef export():\n    return {}\n')
+    problem = executor.check_route_order(main)
+    assert "is declared before /api/items/export.csv" in problem
+    assert executor.check_route_order(
+        '@app.get("/api/items/export.csv")\n@app.get("/api/items/{item_id}")\n') is None
+    assert executor.check_route_order(
+        '@app.get("/api/items/{item_id}")\n@app.post("/api/items/export.csv")\n') is None

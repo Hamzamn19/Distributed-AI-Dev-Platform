@@ -5,7 +5,8 @@
 ## backend
 
 - At the top of `backend/main.py`: `from backend import export`.
-- For every table, after its `/api/<things>` routes:
+- For every table add this route **before** the `/api/<things>/{id}` route (otherwise
+  `{id}` swallows `export.csv` and the answer is 422):
   `@app.get("/api/<things>/export.csv")` with
   `def export_<things>(): return export.csv_response("<things>")`
   (`<things>` is the real table name, written in the code).

@@ -513,6 +513,35 @@ def check_routes_cover_tables(main_source: str, database_source: str) -> str | N
             "backend/database.py has their tables (list_" + ", list_".join(missing) + "). "
             "Add for each: GET /api/<things> (with ?search=), GET /api/<things>/{id}, "
             "POST /api/<things>, PUT /api/<things>/{id} and DELETE /api/<things>/{id}.")
+
+
+_ROUTE_METHOD = re.compile(r"@app\.(get|post|put|patch|delete)\(\s*[\"']([^\"']+)[\"']")
+
+
+def check_route_order(main_source: str) -> str | None:
+    """A literal route declared after a parameterized route that shadows it.
+
+    FastAPI matches in declaration order: /api/items/{item_id} written before
+    /api/items/export.csv catches "export.csv" first and answers 422.
+    """
+    routes = [(match.group(1), match.group(2))
+              for match in _ROUTE_METHOD.finditer(main_source)]
+    for index, (method, path) in enumerate(routes):
+        if "{" in path:
+            continue  # a parameterized route is the shadow, not the shadowed one
+        segments = path.strip("/").split("/")
+        for earlier_method, earlier in routes[:index]:
+            if earlier_method != method:
+                continue
+            other = earlier.strip("/").split("/")
+            if len(other) == len(segments) and all(
+                    o == s or o.startswith("{") for o, s in zip(other, segments)):
+                return (
+                    f"backend/main.py: the route {earlier} ({method.upper()}) is declared "
+                    f"before {path}, so it catches it first and {path} can never answer "
+                    "(FastAPI matches in declaration order). Move the route of "
+                    f"{path} above {earlier}.")
+    return None
 _API_PATH = re.compile(r"[\"'`](/api/[^\"'`\s]*)")
 _ELEMENT = re.compile(r"getElementById\(\s*[\"'`]([^\"'`$]+)[\"'`]\s*\)")
 # An id given in markup the script builds, or set on an element: id="x", id=x, .id = "x"
@@ -719,6 +748,7 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
             problem = (check_database_calls(text("backend/main.py"), text("backend/database.py"))
                        or check_routes_cover_tables(text("backend/main.py"),
                                                     text("backend/database.py"))
+                       or check_route_order(text("backend/main.py"))
                        or _run(root, ["-c", _CHECK_BACKEND], "the GET routes of backend/main.py",
                                own=written))
             if problem:
