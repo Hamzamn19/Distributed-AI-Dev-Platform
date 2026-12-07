@@ -327,7 +327,8 @@ for table in tables:
     values = [sample(p) for p in needed]
     record = call(f"add_{one}", *values)
     if record is None:
-        continue  # the sample values broke a rule of the requirement: not a bug
+        sys.exit(f"add_{one}(...) answered None without an error: it must answer the new "
+                 "record (a rule that says no raises ValueError)")
     if not isinstance(record, dict) or "id" not in record:
         sys.exit(f"add_{one}(...) must answer the new record as a dict with its id, "
                  f"not {record!r:.80}. execute() answers the new id of an INSERT.")
@@ -372,8 +373,13 @@ except Exception as exc:
 with sqlite3.connect(db.DB_PATH) as connection:
     tables = [row[0] for row in connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
-if not tables:
-    sys.exit("init_db() creates no table")
+    if not tables:
+        sys.exit("init_db() creates no table")
+    for table in tables:
+        columns = [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
+        if "id" not in columns:
+            sys.exit(f"table {table} has no id column (every table needs "
+                     "id INTEGER PRIMARY KEY AUTOINCREMENT)")
 print("tables:", ", ".join(tables))
 '''
 
