@@ -437,6 +437,7 @@ def _send(run: _Run, task: Task) -> None:
         # a card names its own files; an older task falls back to its type's file.
         target_files=(task.target_files or followup.revision_files(run.project_id))
         if task.type == TaskType.REVISION else _targets(task),
+        stage=task.stage,
         dependency_files=_dependency_files(run, task),
         repo_map=context.repo_map(run.project_id),
         previous_errors=previous_errors,

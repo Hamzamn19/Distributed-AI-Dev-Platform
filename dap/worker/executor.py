@@ -356,6 +356,27 @@ for table in tables:
     call(f"delete_{one}", record["id"])
 '''
 
+# database.py, schema stage: the tables exist and init_db() can run twice. The five
+# functions of every table come in the next card of the same file.
+_CHECK_SCHEMA = '''
+import sqlite3, sys
+sys.path.insert(0, ".")
+from backend import database, db
+database.init_db()
+try:
+    database.init_db()
+except Exception as exc:
+    sys.exit(f"init_db() fails when it runs a second time (every restart of the app): "
+             f"{type(exc).__name__}: {exc}. Use CREATE TABLE IF NOT EXISTS and add the "
+             "sample data only when the table is empty.")
+with sqlite3.connect(db.DB_PATH) as connection:
+    tables = [row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+if not tables:
+    sys.exit("init_db() creates no table")
+print("tables:", ", ".join(tables))
+'''
+
 # main.py: every GET route without a path parameter answers without a server error.
 _CHECK_BACKEND = '''
 import sys, traceback
@@ -677,8 +698,12 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
             if problem:
                 return problem
         if "backend/database.py" in written:
-            problem = _run(root, ["-c", _CHECK_DATABASE], "backend/database.py check",
-                           own=written)
+            if payload.stage == "schema":
+                problem = _run(root, ["-c", _CHECK_SCHEMA],
+                               "backend/database.py schema check", own=written)
+            else:
+                problem = _run(root, ["-c", _CHECK_DATABASE], "backend/database.py check",
+                               own=written)
             if problem:
                 return problem
         if "backend/main.py" in written:

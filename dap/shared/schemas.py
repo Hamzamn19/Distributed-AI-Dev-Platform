@@ -126,6 +126,8 @@ class TaskCreate(ContractModel):
     # run by the master's gate).
     target_files: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
+    # A finer step of one file ("schema": only the tables, not the functions yet).
+    stage: str | None = None
 
 
 class Task(ContractModel):
@@ -142,6 +144,7 @@ class Task(ContractModel):
     # File-scoped cards: what this task writes, how it is accepted, why it failed.
     target_files: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
+    stage: str | None = None
     failure_kind: str | None = None
     lessons: list[str] = Field(default_factory=list)
     created_at: AwareDatetime
@@ -203,6 +206,8 @@ class DapTaskPayload(ContractModel):
     description: str
     requirement_text: str
     target_files: list[str]
+    # A finer step of one file ("schema": only the tables, not the functions yet).
+    stage: str | None = None
     # Files of the tasks this one depends on, already completed.
     dependency_files: list[GeneratedFile] = Field(default_factory=list)
     # The compact map of the project (symbols and routes), for the context.

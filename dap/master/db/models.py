@@ -94,6 +94,7 @@ class TaskModel(Base):
     # File-scoped cards (Sprint 5): what it writes, how it is accepted, why it failed.
     target_files: Mapped[list[str] | None] = mapped_column(JSON, default=list, nullable=True)
     acceptance: Mapped[list[str] | None] = mapped_column(JSON, default=list, nullable=True)
+    stage: Mapped[str | None] = mapped_column(String, nullable=True)
     failure_kind: Mapped[str | None] = mapped_column(String, nullable=True)
     lessons: Mapped[list[str] | None] = mapped_column(JSON, default=list, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

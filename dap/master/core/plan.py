@@ -154,10 +154,11 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
         "db_schema", "db_logic", "be_routes", "be_actions", "fe_page", "fe_actions", "tests")}
 
     def card(key: str, kind: TaskType, title: str, description: str,
-             depends: list[str], files: list[str], acceptance: list[str]) -> TaskCreate:
+             depends: list[str], files: list[str], acceptance: list[str],
+             stage: str | None = None) -> TaskCreate:
         return TaskCreate(id=ids[key], title=title, description=description,
                           type=kind, depends_on=[ids[d] for d in depends],
-                          target_files=files, acceptance=acceptance)
+                          target_files=files, acceptance=acceptance, stage=stage)
 
     database = by_type.get(TaskType.DATABASE)
     backend = by_type.get(TaskType.BACKEND)
@@ -175,7 +176,7 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
              "table is empty, and can run twice safely. This is the first of two steps on "
              "the same file; the next step adds the functions." + db_note + rules,
              [], ["backend/database.py"],
-             ["from backend import database; database.init_db()"]),
+             ["from backend import database; database.init_db()"], stage="schema"),
         card("db_logic", TaskType.DATABASE,
              "Database: CRUD and business-rule functions",
              "Extend backend/database.py: the five list_/get_/add_/update_/delete_ functions "

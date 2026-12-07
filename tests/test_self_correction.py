@@ -178,6 +178,15 @@ def test_database_without_the_functions_of_a_table_is_sent_back():
             "delete_item") in problem
 
 
+def test_the_schema_stage_does_not_ask_for_the_functions_yet():
+    schema_only = GOOD_DATABASE.split("\n\ndef list_items")[0] + "\n"
+    task = database_task()
+    assert "does not define these functions" in (
+        executor.verify(task, output(backend__database_py=schema_only)) or "")
+    schema_task = task.model_copy(update={"stage": "schema"})
+    assert executor.verify(schema_task, output(backend__database_py=schema_only)) is None
+
+
 def test_the_mock_database_passes_every_check():
     assert executor.verify(database_task(), output(backend__database_py=GOOD_DATABASE)) is None
 

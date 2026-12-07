@@ -44,6 +44,7 @@ TASK_JSON = {
     "attempt": 0,
     "target_files": [],
     "acceptance": [],
+    "stage": None,
     "failure_kind": None,
     "lessons": [],
     "created_at": "2026-10-05T18:06:00Z",
