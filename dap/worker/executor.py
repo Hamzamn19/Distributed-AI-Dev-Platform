@@ -200,6 +200,9 @@ HINTS: list[tuple[str, str]] = [
      "A query names a column that its CREATE TABLE does not have: use the exact column "
      "names of your tables."),
     ("no such table", "A query names a table that init_db() does not create."),
+    ("incomplete input",
+     "A SQL string is not finished: every opening bracket and quote must be closed. "
+     "Check each CREATE TABLE statement on its own, then its INSERT statements."),
     ("which backend/main.py does not have",
      "Delete from the page every part that uses those paths: its section, table, form, "
      "buttons and JavaScript. The page shows only what backend/main.py offers."),
@@ -807,10 +810,6 @@ def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
                              f"{', '.join(sorted(files))}")
         content = files[path]
         for old, new in _hunks(block["body"]):
-            if old.count("\n") > 10:
-                raise ValueError(
-                    "the SEARCH part is too long: copy at most 10 lines, the ones that "
-                    "really change, not the whole file")
             found = content.count(old)
             if found == 1:
                 content = content.replace(old, new, 1)
