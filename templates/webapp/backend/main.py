@@ -22,6 +22,8 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
 - Every CHECK or allowed value of database.py (for example status IN ('open', 'paid'))
   is validated in the pydantic model too (Literal[...] or the same values): a value the
   database would refuse must answer 400, never reach SQLite (that is a 500).
+- A UNIQUE violation (a duplicate isbn, email, phone...) answers 400 too: the
+  sqlite3.IntegrityError handler below does it; do not catch it in the routes.
 - A literal route (for example /api/<things>/export.csv) is declared BEFORE
   /api/<things>/{id}: FastAPI matches in declaration order and {id} catches it first.
 - A ValueError from database.py becomes HTTP 400 {"detail": "..."} by itself (handler
@@ -29,6 +31,7 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
 """
 
 from pathlib import Path
+import sqlite3
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -44,6 +47,12 @@ database.init_db()
 @app.exception_handler(ValueError)
 def business_rule_broken(request: Request, exc: ValueError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+def database_constraint_broken(request: Request, exc: sqlite3.IntegrityError) -> JSONResponse:
+    return JSONResponse(status_code=400,
+                        content={"detail": f"the database refused the record: {exc}"})
 
 
 def found(record, name: str = "Record"):
