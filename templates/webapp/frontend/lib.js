@@ -92,11 +92,13 @@ function colorBadge(html) {
   });
 }
 
-// The form's fields as an object: numbers as numbers, empty fields left out, no "id".
+// The form's fields as an object: numbers as numbers, empty fields left out.
+// "id" is kept on purpose: the page reads it to choose POST (new) or PUT (edit),
+// then deletes it before sending the body.
 function formData(form) {
   const data = {};
   for (const element of form.elements) {
-    if (!element.name || element.name === "id" || element.value === "") continue;
+    if (!element.name || element.value === "") continue;
     data[element.name] = element.type === "number" ? Number(element.value)
       : element.type === "checkbox" ? element.checked : element.value;
   }
