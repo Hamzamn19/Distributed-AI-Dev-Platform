@@ -65,7 +65,10 @@ GUIDE: dict[TaskType, str] = {
         "requirement says: one short create-and-list test per record type, then one test "
         "per business rule (a broken rule answers 400) and per action of the requirement. "
         "Keep it small: at most 10 tests, each short (a few asserts, no long setup). "
-        "Use only the routes and fields that backend/main.py really has."
+        "Use only the routes and fields that backend/main.py really has. When a test "
+        "needs an existing record, create it with values that satisfy the rules, and "
+        "never read ['id'] of an answer that may be a 400: check the status first (or "
+        "pytest.skip when the setup is refused)."
     ),
     TaskType.REVISION: (
         "The application is already built and works. A follow-up request from the user "

@@ -440,6 +440,9 @@ def _dependency_files(run: _Run, task: Task) -> list[GeneratedFile]:
     wanted = {path.split("/")[0] for path in _targets(task)}
     if task.type == TaskType.TESTING:
         wanted = {"backend"}
+    elif task.type == TaskType.FRONTEND:
+        # The page calls the API, including the ready routers (auth): it needs both.
+        wanted = {"backend", "frontend"}
     for file in features.pack_files(run.features):
         if file.path.split("/")[0] in wanted:
             files.setdefault(file.path, file)
