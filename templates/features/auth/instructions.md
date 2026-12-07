@@ -27,3 +27,5 @@ Your job is only to wire them.
   - `client.post("/api/auth/login", json={"email": "admin@example.com", "password": "admin123"})`
     answers 200;
   - a wrong password answers 401.
+- When the roles feature is also chosen, a test that DELETEs first logs in as admin
+  (the `client` keeps the cookie of a login).

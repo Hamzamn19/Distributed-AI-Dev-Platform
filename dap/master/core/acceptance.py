@@ -76,6 +76,12 @@ try:
     from backend.main import app
     client = TestClient(app, raise_server_exceptions=False)
     result["started"] = True
+    # The login pack: keep the session, so the admin-only routes can be tried too.
+    try:
+        client.post("/api/auth/login",
+                    json={"email": "admin@example.com", "password": "admin123"})
+    except Exception:
+        pass
 except BaseException as exc:
     result["error"] = f"{type(exc).__name__}: {exc}"[:500]
     finish()
