@@ -250,10 +250,54 @@ def test_the_generated_tests_run_and_failures_are_sent_back():
 
 def test_some_failing_tests_are_accepted_after_the_last_correction(real_mode):
     tests = MOCK_FILES["tests/test_app.py"] + FAILING_TEST
-    calls = real_mode(*[answer({"tests/test_app.py": tests})] * 3)
+    groups = len(executor.prompts.TESTING_GROUPS)
+    rounds = 1 + executor.FIX_ROUNDS
+    calls = real_mode(*[answer({"tests/test_app.py": tests})] * (groups * rounds))
     result = executor.execute(make_testing_payload())
-    assert len(calls) == 3
-    assert result.summary == "done (corrected 2x) (tests: 1 of 2 pass.)"
+    assert len(calls) == groups * rounds
+    assert result.summary == f"testing task: {groups} of {groups} groups of tests written"
+    assert result.files[0].content == tests
+
+
+def test_the_tests_are_written_in_small_groups(real_mode):
+    good = MOCK_FILES["tests/test_app.py"]
+    groups = len(executor.prompts.TESTING_GROUPS)
+    calls = real_mode(*[answer({"tests/test_app.py": good})] * groups)
+    result = executor.execute(make_testing_payload())
+    assert len(calls) == groups
+    assert "groups of tests written" in result.summary
+    # Each group is asked for its own part, on top of the tests written so far.
+    assert "Group of tests to write now" in calls[1][-1]["content"]
+    assert good in calls[1][-1]["content"]
+
+
+APP_FAULT_TEST = '''
+
+def test_a_missing_key():
+    assert client.get("/api/items/99999").json()["nope"] == 1
+'''
+
+
+def test_an_application_fault_is_accepted_at_once(real_mode):
+    # Re-asking the model to fix the tests cannot repair the application.
+    tests = MOCK_FILES["tests/test_app.py"] + APP_FAULT_TEST
+    groups = len(executor.prompts.TESTING_GROUPS)
+    calls = real_mode(*[answer({"tests/test_app.py": tests})] * groups)
+    result = executor.execute(make_testing_payload())
+    assert len(calls) == groups  # one answer per group, no correction
+    assert "groups of tests written" in result.summary
+
+
+def test_a_patch_that_does_not_match_asks_for_the_whole_file(real_mode):
+    bad_patch = LLMResponse(
+        text=("SUMMARY: patch\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+              "this line is not in the file\n=======\nother\n>>>>>>> REPLACE\n"
+              "=== END PATCH ===\n"),
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}), bad_patch,
+                      answer({"backend/main.py": GOOD_MAIN}))
+    assert executor.execute(payload()).summary == "done (corrected 2x)"
+    assert "whole corrected file" in calls[2][-1]["content"]
 
 
 def test_backend_without_the_routes_of_a_table_is_sent_back():

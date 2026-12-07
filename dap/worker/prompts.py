@@ -74,6 +74,17 @@ GUIDE: dict[TaskType, str] = {
     ),
 }
 
+# The testing task is written in three small answers instead of one huge one: a
+# local model completes each answer, and each group is checked by running pytest,
+# so a failure costs one short correction, not the whole test file.
+TESTING_GROUPS = (
+    "the records: one short create-and-list test per record type (at most 4 tests)",
+    "the actions: one test per action of the requirement, such as loan, return or "
+    "reserve (at most 3 tests)",
+    "the rules and counts: one test per business rule (a broken rule answers 400) and "
+    "one for GET /api/stats when the requirement has counts (at most 3 tests)",
+)
+
 FILE_START = "=== FILE: {path} ==="
 FILE_END = "=== END FILE ==="
 
@@ -93,7 +104,13 @@ def template_text(path: str) -> str:
     return file.read_text(encoding="utf-8") if file.is_file() else ""
 
 
-def build_messages(payload: DapTaskPayload) -> list[dict]:
+def build_messages(payload: DapTaskPayload, testing_group: str = "",
+                   current_tests: str = "") -> list[dict]:
+    """The messages of one task; a testing task is asked for one group at a time.
+
+    testing_group names the group to add, and current_tests is the file written by
+    the earlier groups: the answer is the whole file, old tests kept, new ones added.
+    """
     allowed = ", ".join(payload.target_files)
     # A revision task starts from the files the agents already wrote, not from the
     # template: the templates would only tempt the model to start over.
@@ -131,16 +148,26 @@ def build_messages(payload: DapTaskPayload) -> list[dict]:
         "and the FILE blocks.\n"
         f"{ANSWER_FORMAT_HEAD}\n{answer_format}"
     )
+    if testing_group:
+        system += (
+            "\nThis answer is one group of the tests. tests/test_app.py may already have "
+            "tests from earlier groups: keep every one of them exactly as it is and add "
+            "only the tests of this group. Answer with the whole tests/test_app.py (old "
+            "and new tests), not only the new ones.")
     parts = [
         f"Requirement of the application:\n{payload.requirement_text.strip()}",
         f"Your task: {payload.title}\n{payload.description}",
     ]
     for path in payload.target_files:
-        template = "" if revision else template_text(path)
+        template = "" if revision or (testing_group and current_tests) else template_text(path)
         if template:
             parts.append(f"Template of {path} (fill it in):\n{template}")
     for file in payload.dependency_files:
         parts.append(f"Already written by another agent, {file.path}:\n{file.content}")
+    if testing_group:
+        parts.append(f"Group of tests to write now: {testing_group}.")
+        if current_tests:
+            parts.append("tests/test_app.py so far (keep every test in it):\n" + current_tests)
     parts.append(f"Allowed paths: {json.dumps(payload.target_files)}")
     return [
         {"role": "system", "content": system},

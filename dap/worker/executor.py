@@ -224,6 +224,15 @@ TESTS_TIMEOUT_SEC = 120
 # correction such a task is still accepted, with the count in its summary.
 TESTS_FAIL = "Some generated tests fail"
 
+
+def app_fault(problem: str) -> bool:
+    """True when the generated tests fail because the application itself fails.
+
+    Asking the model to fix the tests again cannot help then (and it may weaken
+    them): the answer is accepted and the revision task repairs the application.
+    """
+    return problem.startswith(TESTS_FAIL) and "The application itself fails" in problem
+
 # Runs one generated file once, from the application folder, as `python <file>` would.
 _RUN_FILE = (
     "import runpy, sys; sys.path.insert(0, '.'); "
@@ -750,6 +759,13 @@ PATCH_FORMAT = (
     "blocks, no Markdown fences."
 )
 
+WHOLE_FILE_FORMAT = (
+    "Answer with the whole corrected file again, in the same format: the SUMMARY line "
+    "and one FILE block per path (=== FILE: <path> === ... === END FILE ===), no "
+    "Markdown fences. Keep every part that already works and change only what the "
+    "problem above needs."
+)
+
 
 _FILE_START = re.compile(r"^=== FILE: *(?P<path>[^\s=]+) *===[ \t]*\r?\n", re.MULTILINE)
 
@@ -830,13 +846,71 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
         files = [GeneratedFile(path=path, content=MOCK_FILES.get(path, f"# {path}\n"))
                  for path in payload.target_files]
         return DapTaskOutput(summary=f"Mock output for: {payload.title}", files=files)
+    if payload.type == TaskType.TESTING:
+        # The tests are one huge file: write them in small groups instead, each one
+        # checked by running pytest, so one bad group costs a short correction.
+        return _execute_testing(payload)
+    return _answer_loop(payload, prompts.build_messages(payload))
 
-    first = prompts.build_messages(payload)
+
+_TEST_DEF = re.compile(r"^def (?P<name>test_\w+) *\(", re.MULTILINE)
+
+
+def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
+    """Write tests/test_app.py in a few small answers instead of one huge one.
+
+    The task type and its target files do not change (the shared contract stays as
+    it is): each group is checked by running the tests, only the failing group is
+    corrected, and the next group starts from the file written so far.
+    """
+    groups = prompts.TESTING_GROUPS
+    current = ""
+    prompt_tokens = completion_tokens = duration_ms = 0
+    written: list[int] = []
+    failed: list[int] = []
+    for index, group in enumerate(groups, start=1):
+        if cancel_requested():
+            raise TaskCanceled("cancelled by the user")
+        base = (DapTaskOutput(summary="the tests written so far",
+                              files=[GeneratedFile(path="tests/test_app.py",
+                                                   content=current)])
+                if current else None)
+        try:
+            output = _answer_loop(
+                payload, prompts.build_messages(payload, testing_group=group,
+                                                current_tests=current),
+                base=base, label=f"tests group {index}/{len(groups)}", keep_tests=current,
+                accept_partial=True)
+        except ValueError as exc:
+            logger.warning("Task %s, tests group %d/%d not written: %s",
+                           payload.title, index, len(groups), exc)
+            failed.append(index)
+            continue
+        current = next(f.content for f in output.files if f.path == "tests/test_app.py")
+        written.append(index)
+        prompt_tokens += output.prompt_tokens
+        completion_tokens += output.completion_tokens
+        duration_ms += output.duration_ms
+    if not written:
+        raise ValueError(f"no group of the tests was written (groups {failed} failed)")
+    summary = f"{payload.title}: {len(written)} of {len(groups)} groups of tests written"
+    if failed:
+        summary += f" (groups {', '.join(map(str, failed))} not written)"
+    return DapTaskOutput(summary=summary,
+                         files=[GeneratedFile(path="tests/test_app.py", content=current)],
+                         prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                         duration_ms=duration_ms)
+
+
+def _answer_loop(payload: DapTaskPayload, first: list[dict],
+                 base: DapTaskOutput | None = None, label: str = "",
+                 keep_tests: str = "", accept_partial: bool = False) -> DapTaskOutput:
     messages = first
     prompt_tokens = completion_tokens = duration_ms = 0
     problem = previous = ""
     repeated = False
-    last_output: DapTaskOutput | None = None
+    last_output: DapTaskOutput | None = base
+    last_good: DapTaskOutput | None = None
     last_text = ""
     for round_number in range(1 + FIX_ROUNDS):
         if cancel_requested():
@@ -850,10 +924,11 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
         prompt_tokens += answer.prompt_tokens
         completion_tokens += answer.completion_tokens
         duration_ms += answer.duration_ms
-        logger.info("Task %s, answer %d: %d prompt + %d completion tokens, %.0f s",
-                    payload.title, round_number + 1, answer.prompt_tokens,
-                    answer.completion_tokens, answer.duration_ms / 1000)
+        logger.info("Task %s%s, answer %d: %d prompt + %d completion tokens, %.0f s",
+                    payload.title, f" ({label})" if label else "", round_number + 1,
+                    answer.prompt_tokens, answer.completion_tokens, answer.duration_ms / 1000)
         output = None
+        format_hint = PATCH_FORMAT
         try:
             # A correction may patch the last answer instead of writing the files again;
             # when that answer was cut off, its written part is still a usable base.
@@ -864,11 +939,25 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
             if output is None:
                 output = _read_answer(answer.text, payload)
             check_output(payload, output)
+            if keep_tests:
+                for file in output.files:
+                    if file.path == "tests/test_app.py":
+                        gone = [name for name in _TEST_DEF.findall(keep_tests)
+                                if name not in set(_TEST_DEF.findall(file.content))]
+                        if gone:
+                            raise ValueError(
+                                "these tests were in the file and are gone: "
+                                + ", ".join(gone) + ". Keep every test of the file so far "
+                                "and only add the tests of this group")
+            last_good = output
             if cancel_requested():
                 raise TaskCanceled("cancelled by the user")
             problem = verify(payload, output) or ""
         except (ValueError, json.JSONDecodeError) as exc:
             problem = str(exc)
+            if "SEARCH lines were not found" in problem or "no <<<<<<< SEARCH" in problem:
+                # The model cannot copy its own lines: ask for the whole file next time.
+                format_hint = WHOLE_FILE_FORMAT
             # One FILE block whose only fault is the missing closing marker: keep it and
             # let verify() judge the content, instead of paying a whole new answer.
             salvaged = _salvage_answer(answer.text) if "no '=== END FILE ==='" in problem else None
@@ -883,7 +972,8 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
             last_output = output
         last_text = answer.text
         last_round = round_number == FIX_ROUNDS
-        if not problem or (last_round and problem.startswith(TESTS_FAIL)):
+        if not problem or (problem.startswith(TESTS_FAIL)
+                           and (last_round or app_fault(problem))):
             output.prompt_tokens, output.completion_tokens = prompt_tokens, completion_tokens
             output.duration_ms = duration_ms
             if round_number:
@@ -904,8 +994,14 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
             "content": f"Your files have this problem:\n{problem}\n"
                        f"{cause + chr(10) if cause else ''}{same}\n"
                        f"You may change only {', '.join(payload.target_files)}. "
-                       f"{PATCH_FORMAT}",
+                       f"{format_hint}",
         }]
+    if accept_partial and last_good is not None:
+        last_good.prompt_tokens, last_good.completion_tokens = prompt_tokens, completion_tokens
+        last_good.duration_ms = duration_ms
+        first_line = problem.splitlines()[0] if problem else "no answer"
+        last_good.summary += f" (kept after {FIX_ROUNDS} corrections: {first_line[:120]})"
+        return last_good
     raise ValueError(f"still wrong after {FIX_ROUNDS} corrections: {problem}")
 
 
