@@ -161,3 +161,15 @@ def test_the_visual_style_rides_on_the_frontend_tasks(monkeypatch):
     assert frontends and all('data-theme="midnight"' in t.description for t in frontends)
     default = [t for t in decomposer.decompose(REQUIREMENT) if t.type == TaskType.FRONTEND]
     assert all("data-theme" not in t.description for t in default)
+
+
+def test_feature_instructions_land_on_their_cards(monkeypatch):
+    monkeypatch.setattr(decomposer, "chat", lambda *a, **k: _answer(
+        json.dumps({"tasks": decomposer.FALLBACK_TASKS})))
+    tasks = decomposer.decompose(REQUIREMENT, features=["auth", "csv_export"])
+    backends = [t.description for t in tasks if t.type == TaskType.BACKEND]
+    assert backends and all("include_router(auth.router)" in text for text in backends)
+    assert all("csv_response" in text for text in backends)
+    database_logic = next(t.description for t in tasks
+                          if t.title.startswith("Database: CRUD"))
+    assert "auth.init_auth()" in database_logic

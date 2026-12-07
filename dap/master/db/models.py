@@ -69,6 +69,8 @@ class ProjectModel(Base):
     status: Mapped[ProjectStatus] = mapped_column(enum_column(ProjectStatus, "project_status"))
     # The visual style of the application (style.css themes; default modern).
     style: Mapped[str] = mapped_column(String, default="modern", server_default="modern")
+    # The chosen feature packs (templates/features/), as JSON.
+    features: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     # The reflection brief: goal, records, rules, actions, assumptions (JSON).
     reflection: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -48,6 +48,8 @@ Rules:
 """
 
 import logging
+import subprocess
+import sys
 import uuid
 
 from fastapi import APIRouter, HTTPException, Response
@@ -55,8 +57,8 @@ from fastapi.responses import PlainTextResponse
 
 from dap.master import a2a_client
 from dap.master.config import get_settings
-from dap.master.core import (context, decomposer, followup, integrator, orchestrator,
-                             preview, selector)
+from dap.master.core import (context, decomposer, features, followup, integrator,
+                             orchestrator, preview, selector)
 from dap.master.db import repositories, results
 from dap.shared.enums import AgentStatus, ProjectStatus, TaskStatus, TaskType
 from dap.shared.schemas import (FollowupCreate, Project, ProjectCreate, Task, TaskCreate,
@@ -74,14 +76,40 @@ def _get_project_or_404(project_id: str) -> Project:
     return project
 
 
+def _failing_tests(project_id: str) -> list[str]:
+    """The FAILED lines of the project's own tests (empty when they pass or do not run)."""
+    folder = integrator.project_dir(project_id)
+    if not (folder / "tests").is_dir():
+        return []
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-rf", "-p", "no:cacheprovider", "tests"],
+            cwd=folder, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if done.returncode == 0:
+        return []
+    return [line for line in done.stdout.splitlines() if line.startswith("FAILED")][:10]
+
+
 @router.post("", response_model=Project, status_code=201)
 def create_project(body: ProjectCreate) -> Project:
+    try:
+        features.names(body.features)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return repositories.create_project(body)
 
 
 @router.get("", response_model=list[Project])
 def list_projects() -> list[Project]:
     return repositories.list_projects()
+
+
+@router.get("/features")
+def list_features() -> list[dict]:
+    """The feature packs a project may choose (templates/features/)."""
+    return features.registry()
 
 
 @router.get("/{project_id}", response_model=Project)
@@ -105,7 +133,8 @@ def decompose_project(project_id: str) -> list[Task]:
     repositories.set_project_status(project_id, ProjectStatus.DECOMPOSING)
     try:
         brief, task_creates = decomposer.decompose_with_brief(project.requirement_text,
-                                                              project.style)
+                                                              project.style,
+                                                              project.features)
     except RuntimeError as exc:
         logger.error("Decomposition of project %s failed: %s", project_id, exc)
         repositories.set_project_status(project_id, ProjectStatus.FAILED)
@@ -311,19 +340,21 @@ def project_metrics(project_id: str) -> dict:
 
 @router.post("/{project_id}/escalate", response_model=Project, status_code=202)
 def escalate_project(project_id: str) -> Project:
-    """The next step of the ladder after failed cards: one revision task with their errors.
+    """The next step of the ladder after a failed run: one revision task with the errors.
 
-    It reads the latest error of every failed task, creates a revision card over the
-    finished tasks and starts the run. The human presses it (the UI shows the
-    failures first); nothing loops by itself.
+    It reads the latest error of every failed task and the failing generated tests,
+    creates a revision card over the finished tasks and starts the run. The human
+    presses it (the UI shows the failures first); nothing loops by itself.
     """
     project = _get_project_or_404(project_id)
     if orchestrator.is_running(project_id):
         raise HTTPException(status_code=409, detail="This project is running; wait for it to finish")
     tasks = repositories.list_tasks(project_id)
     failed = [task for task in tasks if task.status == TaskStatus.FAILED]
-    if not failed:
-        raise HTTPException(status_code=409, detail="Nothing to escalate: no failed task")
+    failing_tests = _failing_tests(project_id)
+    if not failed and not failing_tests:
+        raise HTTPException(status_code=409,
+                            detail="Nothing to escalate: no failed task and the tests pass")
     problems = []
     for task in failed:
         last = [r for r in results.list_task_results(task.id) if not r.success]
@@ -331,6 +362,8 @@ def escalate_project(project_id: str) -> Project:
             problems.append(f"{task.title}: {(last[-1].error or last[-1].summary)[:200]}")
         else:
             problems.append(f"{task.title}: failed")
+    if failing_tests:
+        problems.append("The generated tests fail: " + "; ".join(failing_tests))
     instruction = ("The run failed. Repair the application and keep every part that works. "
                    "Problems: " + " | ".join(problems))[:2000]
     finished = [task.id for task in tasks if task.status == TaskStatus.COMPLETED]

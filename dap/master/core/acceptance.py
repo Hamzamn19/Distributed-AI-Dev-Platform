@@ -50,7 +50,7 @@ _RECORDS = re.compile(r"Records: (.+?)\. This task covers all of them\.")
 
 # Runs in the copied application folder; argv[1] is the JSON list of expected records.
 _SCRIPT = r'''
-import datetime, json, random, re, sys, tempfile
+import datetime, json, random, re, subprocess, sys, tempfile
 from urllib.parse import quote
 from pathlib import Path
 sys.path.insert(0, ".")
@@ -279,6 +279,20 @@ for name in found:
     else:
         add(name, "delete", "fail", f"no DELETE {item} route")
         skip(name, ["gone"])
+
+# The generated test suite is part of the result: the app may start and still
+# break its own tests. A failure is reported, not fatal (the project's rules say
+# the app only has to start), so the UI and the escalation step can see it.
+try:
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+                          capture_output=True, text=True, timeout=120)
+    lines = [line for line in done.stdout.strip().splitlines() if line.strip()]
+    result["tests"] = {"ok": done.returncode == 0,
+                       "summary": (lines[-1] if lines else "no output")[:300],
+                       "failed": [line for line in lines if line.startswith("FAILED")][:8]}
+except Exception as exc:
+    result["tests"] = {"ok": False, "summary": f"{type(exc).__name__}: {exc}"[:300],
+                       "failed": []}
 finish()
 '''
 
@@ -295,7 +309,7 @@ def expected_records(tasks: list[Task]) -> list[str]:
 
 def _not_started(error: str) -> dict:
     return {"started": False, "error": error, "summary": "the application does not start",
-            "passed": 0, "failed": 0, "rules": 0, "checks": []}
+            "passed": 0, "failed": 0, "rules": 0, "checks": [], "tests": None}
 
 
 def run(folder: Path, records: list[str]) -> dict:

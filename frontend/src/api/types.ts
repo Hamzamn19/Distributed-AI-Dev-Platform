@@ -55,6 +55,15 @@ export interface ProjectCreate {
   name: string;
   requirement_text: string; // 20 to 12 000 characters, otherwise HTTP 422
   style?: string; // one of the style.css themes; default modern
+  features?: string[]; // optional feature packs (templates/features/)
+}
+
+// One optional feature pack a project can choose (GET /features).
+export interface FeaturePack {
+  id: string;
+  title: string;
+  description: string;
+  requires: string[];
 }
 
 export interface Project {
@@ -63,6 +72,7 @@ export interface Project {
   requirement_text: string;
   status: ProjectStatus;
   style?: string; // the visual style of the generated app (style.css theme)
+  features: string[]; // the chosen feature packs
   reflection: Reflection | null; // the brief of the planning round
   created_at: string;
   updated_at: string;

@@ -974,6 +974,8 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             salvaged = _salvage_answer(answer.text) if "no '=== END FILE ==='" in problem else None
             if salvaged is not None and len(salvaged.files) == 1:
                 output = salvaged
+                output.summary = (f"{payload.title}: the cut-off answer was kept after the "
+                                  "checks")
                 try:
                     check_output(payload, output)
                     problem = verify(payload, output) or ""

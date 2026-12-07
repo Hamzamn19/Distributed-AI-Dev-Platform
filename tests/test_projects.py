@@ -90,7 +90,7 @@ def test_decompose_twice_returns_existing_tasks():
 
 
 def test_unreachable_model_fails_project_with_502(monkeypatch):
-    def down(requirement_text, style="modern"):
+    def down(requirement_text, style="modern", features=None):
         raise RuntimeError("LLM did not answer")
 
     monkeypatch.setattr(projects.decomposer, "decompose_with_brief", down)
@@ -229,3 +229,38 @@ def test_escalate_without_a_failed_step_is_refused():
     client.post(f"/api/v1/projects/{project['id']}/decompose")
     response = client.post(f"/api/v1/projects/{project['id']}/escalate")
     assert response.status_code == 409
+
+
+# ------------------------------------------------------- feature packs
+
+
+def test_creating_a_project_with_features_stores_them():
+    response = client.post("/api/v1/projects", json={**BODY, "features": ["auth", "csv_export"]})
+    assert response.status_code == 201
+    assert response.json()["features"] == ["auth", "csv_export"]
+    stored = client.get(f"/api/v1/projects/{response.json()['id']}").json()
+    assert stored["features"] == ["auth", "csv_export"]
+
+
+def test_unknown_or_unbacked_feature_is_refused():
+    assert client.post("/api/v1/projects", json={**BODY, "features": ["nope"]}).status_code == 400
+    assert client.post("/api/v1/projects", json={**BODY, "features": ["roles"]}).status_code == 400
+
+
+def test_the_features_endpoint_lists_the_packs():
+    response = client.get("/api/v1/projects/features")
+    assert response.status_code == 200
+    assert any(pack["id"] == "auth" for pack in response.json())
+
+
+def test_the_feature_files_are_installed_once(tmp_path, monkeypatch):
+    from dap.master.core import features, integrator
+
+    monkeypatch.setattr(integrator, "WORKSPACE_ROOT", tmp_path / "workspace")
+    project = client.post("/api/v1/projects", json={**BODY, "features": ["auth"]}).json()
+    assert "backend/auth.py" in features.install(project["id"])
+    folder = integrator.project_dir(project["id"])
+    path = folder / "backend" / "auth.py"
+    path.write_text("changed", encoding="utf-8")
+    assert features.install(project["id"]) == []  # never overwrites
+    assert path.read_text(encoding="utf-8") == "changed"

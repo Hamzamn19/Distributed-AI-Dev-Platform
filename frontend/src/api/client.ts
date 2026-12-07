@@ -6,6 +6,7 @@ import { ACCEPTANCE_FILE, type AcceptanceReport } from "./acceptance";
 import type {
   Agent,
   AgentCard,
+  FeaturePack,
   HealthResponse,
   Project,
   ProjectCreate,
@@ -63,6 +64,11 @@ export function getAgents(): Promise<Agent[]> {
 
 export function getProjects(): Promise<Project[]> {
   return request<Project[]>("/projects");
+}
+
+// The optional feature packs a project can choose (login, CSV, history, ...).
+export function getFeatures(): Promise<FeaturePack[]> {
+  return request<FeaturePack[]>("/projects/features");
 }
 
 export function createProject(data: ProjectCreate): Promise<Project> {

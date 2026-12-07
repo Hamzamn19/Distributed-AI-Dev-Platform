@@ -29,6 +29,7 @@ import logging
 import re
 import uuid
 
+from dap.master.core import features as feature_packs
 from dap.master.core import plan
 from dap.shared.enums import SPRINT1_TASK_TYPES, TaskType
 from dap.shared.llm_client import chat
@@ -187,13 +188,35 @@ def _merge_records(brief: dict, data: object) -> dict:
     return {**brief, "records": records}
 
 
-def decompose_with_brief(requirement_text: str,
-                         style: str = "modern") -> tuple[dict, list[TaskCreate]]:
+# Which card area reads which section of a feature pack's instructions.
+AREA: dict[TaskType, str] = {
+    TaskType.DATABASE: "database",
+    TaskType.BACKEND: "backend",
+    TaskType.FRONTEND: "frontend",
+    TaskType.TESTING: "testing",
+}
+
+
+def _with_features(cards: list[TaskCreate], chosen: list[str]) -> list[TaskCreate]:
+    """Every card with the integration text of its area, when feature packs are chosen."""
+    if not chosen:
+        return cards
+    out = []
+    for card in cards:
+        text = feature_packs.instructions(chosen, AREA.get(card.type, ""))
+        out.append(card.model_copy(update={
+            "description": card.description + (f"\n\n{text}" if text else "")}))
+    return out
+
+
+def decompose_with_brief(requirement_text: str, style: str = "modern",
+                         features: list[str] | None = None) -> tuple[dict, list[TaskCreate]]:
     """Plan a requirement: the reflection brief and the file-scoped cards.
 
     style names the visual style of the application (a style.css theme); it rides
-    on the frontend area description.
+    on the frontend area description. features are the chosen pack names.
     """
+    chosen = list(features or [])
     brief = plan.reflect(requirement_text)  # RuntimeError when the model is down
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -207,7 +230,8 @@ def decompose_with_brief(requirement_text: str,
         try:
             data = _extract_json(answer.text)
             full_brief = _merge_records(brief, data)
-            return full_brief, plan.expand(_to_task_creates(data, style), full_brief)
+            return full_brief, _with_features(
+                plan.expand(_to_task_creates(data, style), full_brief), chosen)
         except (ValueError, json.JSONDecodeError) as exc:
             logger.warning("Decomposition attempt %d/%d unusable: %s", attempt, ATTEMPTS, exc)
             messages.append({"role": "assistant", "content": answer.text})
@@ -217,9 +241,11 @@ def decompose_with_brief(requirement_text: str,
                            "Answer again with JSON only, following the shape exactly.",
             })
     logger.warning("Using the fixed fallback template (%d areas)", len(FALLBACK_TASKS))
-    return brief, plan.expand(_to_task_creates({"tasks": FALLBACK_TASKS}, style), brief)
+    return brief, _with_features(
+        plan.expand(_to_task_creates({"tasks": FALLBACK_TASKS}, style), brief), chosen)
 
 
-def decompose(requirement_text: str, style: str = "modern") -> list[TaskCreate]:
+def decompose(requirement_text: str, style: str = "modern",
+              features: list[str] | None = None) -> list[TaskCreate]:
     """The cards of a requirement (see decompose_with_brief)."""
-    return decompose_with_brief(requirement_text, style)[1]
+    return decompose_with_brief(requirement_text, style, features)[1]

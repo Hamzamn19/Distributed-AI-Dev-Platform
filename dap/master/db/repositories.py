@@ -54,6 +54,7 @@ def _project(record: ProjectModel) -> Project:
         requirement_text=record.requirement_text,
         status=record.status,
         style=record.style or "modern",
+        features=list(record.features or []),
         reflection=record.reflection,
         created_at=_utc(record.created_at),
         updated_at=_utc(record.updated_at),
@@ -154,6 +155,7 @@ def create_project(data: ProjectCreate) -> Project:
             requirement_text=data.requirement_text,
             status=ProjectStatus.CREATED,
             style=data.style,
+            features=list(data.features),
             created_at=now,
             updated_at=now,
         )

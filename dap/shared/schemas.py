@@ -84,6 +84,8 @@ class ProjectCreate(ContractModel):
     # One of the visual styles of templates/webapp/frontend/style.css; the frontend
     # task builds the page in it (default modern).
     style: str = Field(default="modern", pattern="modern|midnight|warm|forest|mono")
+    # Optional feature packs (templates/features/), for example "auth" or "csv_export".
+    features: list[str] = Field(default_factory=list)
 
 
 class Project(ContractModel):
@@ -92,6 +94,7 @@ class Project(ContractModel):
     requirement_text: str
     status: ProjectStatus
     style: str = "modern"
+    features: list[str] = Field(default_factory=list)
     # The brief of the reflection round (goal, records, rules, actions, assumptions).
     reflection: dict[str, Any] | None = None
     created_at: AwareDatetime

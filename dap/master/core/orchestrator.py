@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 
 from dap.master import a2a_client
 from dap.master.config import get_settings
-from dap.master.core import acceptance, context, followup, gate, integrator, selector
+from dap.master.core import acceptance, context, features, followup, gate, integrator, selector
 from dap.master.db import repositories, results
 from dap.shared.enums import (
     A2A_TO_TASK_STATUS,
@@ -241,6 +241,7 @@ class _Run:
     project_id: str
     run_id: str
     requirement_text: str
+    features: list[str]
     token: str
     client: object
     timeout: float
@@ -265,7 +266,8 @@ def run_project(project_id: str, *, client=a2a_client, poll_interval: float | No
         tasks = _relax_for_parallel(tasks)
     run = _Run(
         project_id=project_id, run_id=str(uuid.uuid4()),
-        requirement_text=project.requirement_text, token=settings.agent_token, client=client,
+        requirement_text=project.requirement_text, features=project.features,
+        token=settings.agent_token, client=client,
         timeout=settings.task_timeout_sec if task_timeout is None else task_timeout,
         # in_progress here means a run that stopped half way, failed one that failed in an
         # earlier run: send those tasks again.
@@ -281,6 +283,7 @@ def run_project(project_id: str, *, client=a2a_client, poll_interval: float | No
             run.files[result.task_id] = result.files
     repositories.set_project_status(project_id, ProjectStatus.IN_PROGRESS)
     integrator.prepare(project_id)
+    features.install(project_id)  # the ready pack files, before the first task
     repositories.mark_stale_agents_offline(settings.heartbeat_timeout_sec)
     logger.info("Run %s of project %s: %d tasks", run.run_id, project_id, len(run.waiting))
 
@@ -389,6 +392,10 @@ def _dependency_files(run: _Run, task: Task) -> list[GeneratedFile]:
     for dep in reversed(seen):  # earlier tasks first; a later file of one path wins
         for file in run.files.get(dep, []):
             files[file.path] = file
+    # The ready files of the feature packs are part of the project too: the worker
+    # must see them to import them (auth.py and friends).
+    for file in features.pack_files(run.features):
+        files.setdefault(file.path, file)
     # The tests call the API; the page is not what they check, and it is the biggest
     # file, so the testing task gets the backend files only (a shorter prompt).
     if task.type == TaskType.TESTING:
