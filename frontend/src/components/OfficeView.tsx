@@ -33,14 +33,18 @@ const STATUS_COLOR: Record<string, string> = {
 
 type Spot = { x: number; y: number; what: string };
 
-// Where an idle worker stands in the lounge.
+// Where an idle worker stands in the lounge. One spot per activity, so two
+// workers at the ping-pong table really face each other.
 const LOUNGE_SPOTS: Spot[] = [
-  { x: 656, y: 138, what: "ping-pong" },
-  { x: 800, y: 138, what: "ping-pong" },
+  { x: 656, y: 138, what: "pingpong" },
+  { x: 800, y: 138, what: "pingpong" },
   { x: 698, y: 306, what: "billiards" },
   { x: 762, y: 306, what: "billiards" },
   { x: 844, y: 372, what: "coffee" },
   { x: 704, y: 404, what: "sofa" },
+  { x: 640, y: 250, what: "chat" },
+  { x: 828, y: 250, what: "chat" },
+  { x: 840, y: 190, what: "chat" },
 ];
 
 // Where an offline worker sleeps in the dormitory.
@@ -51,6 +55,9 @@ const DORM_SPOTS: Spot[] = [
   { x: 807, y: 570, what: "bunk" },
   { x: 735, y: 622, what: "bag" },
   { x: 800, y: 622, what: "bag" },
+  { x: 700, y: 640, what: "bag" },
+  { x: 860, y: 640, what: "bag" },
+  { x: 878, y: 520, what: "bag" },
 ];
 
 // ---- walking -------------------------------------------------------------
@@ -134,18 +141,92 @@ function useWalk(target: Pt): { at: Pt; walking: boolean; duration: number } {
 
 // ---- small drawing parts -------------------------------------------------
 
+// What an idle worker does at its lounge spot.
+type Activity = "pingpong" | "billiards" | "coffee" | "sofa" | "chat";
+
+// The arm and the thing in the hand that match the spot.
+function Hand({ activity }: { activity: Activity }) {
+  if (activity === "pingpong") {
+    return (
+      <g>
+        <path d="M6 -5 Q10 -3 14 0" stroke="#f2c9a0" strokeWidth={2.6} fill="none" strokeLinecap="round" />
+      </g>
+    );
+  }
+  if (activity === "billiards") {
+    return (
+      <g>
+        <path d="M6 -5 Q9 -3 11 1" stroke="#f2c9a0" strokeWidth={2.6} fill="none" strokeLinecap="round" />
+        <g transform="translate(11 1)">
+          <g>
+            <animateTransform
+              attributeName="transform"
+              type="translate"
+              values="0 0;-3 0;0 0;0 0"
+              keyTimes="0;0.08;0.16;1"
+              dur="2.6s"
+              repeatCount="indefinite"
+            />
+            <path d="M0 0 L20 -7" stroke="#c9a227" strokeWidth={1.7} strokeLinecap="round" />
+            <path d="M17 -6 L20 -7" stroke="#4a4f57" strokeWidth={1.7} strokeLinecap="round" />
+          </g>
+        </g>
+      </g>
+    );
+  }
+  if (activity === "sofa") {
+    return (
+      <g>
+        <path d="M5 -5 Q8 -2 9 1" stroke="#f2c9a0" strokeWidth={2.6} fill="none" strokeLinecap="round" />
+        <g transform="translate(9 1)">
+          <path d="M0 0 q4 -2 8 0 v7 q-4 -2 -8 0 z" fill="#f7f4ee" stroke="#c9c2b6" strokeWidth={0.7} />
+          <path d="M4 0 v7" stroke="#c9c2b6" strokeWidth={0.5} />
+          <path d="M1 2 h2 M5 2 h2 M1 4 h2 M5 4 h2" stroke="#b8b2a6" strokeWidth={0.4} />
+        </g>
+      </g>
+    );
+  }
+  // coffee and chat: a mug with steam, lifted to the face now and then
+  return (
+    <g>
+      <path d="M6 -5 Q9 -4 11 -1" stroke="#f2c9a0" strokeWidth={2.6} fill="none" strokeLinecap="round" />
+      <g transform="translate(11 -1)">
+        <g>
+          <animateTransform
+            attributeName="transform"
+            type="translate"
+            values="0 0;0 0;0 -7;0 -7;0 0"
+            keyTimes="0;0.6;0.68;0.8;0.88"
+            dur="6s"
+            repeatCount="indefinite"
+          />
+          <rect x={-2.4} y={-3} width={5} height={5.4} rx={1} fill="#fff" stroke="#c9c2b6" strokeWidth={0.7} />
+          <path d="M2.6 -2 q2.2 0 2.2 1.6 q0 1.6 -2.2 1.6" fill="none" stroke="#c9c2b6" strokeWidth={0.7} />
+          <path d="M-1 -4 q-1 -2 0 -3 M1 -4 q1 -2 0 -3" stroke="#c9c2b6" strokeWidth={0.6} fill="none">
+            <animate attributeName="opacity" values="0.15;0.8;0.15" dur="2.6s" repeatCount="indefinite" />
+          </path>
+        </g>
+      </g>
+    </g>
+  );
+}
+
 function Figure({
   shirt,
   seated,
   selected,
   dim,
   walking,
+  activity,
+  facing = 1,
 }: {
   shirt: string;
   seated: boolean;
   selected: boolean;
   dim: boolean;
   walking?: boolean;
+  activity?: Activity;
+  facing?: number;
 }) {
   return (
     <g opacity={dim ? 0.45 : 1}>
@@ -160,6 +241,11 @@ function Figure({
         <rect x={-8} y={-8} width={16} height={17} rx={7} fill={shirt} stroke="#00000022" />
         <circle cx={0} cy={-13} r={7} fill="#f2c9a0" stroke="#00000022" />
         <path d="M-7 -14 a7 7 0 0 1 14 0 z" fill="#3b2f2a" />
+        {activity && !walking && (
+          <g transform={`scale(${facing} 1)`}>
+            <Hand activity={activity} />
+          </g>
+        )}
         {selected && (
           <circle cx={0} cy={-1} r={19} fill="none" stroke="#2557d6" strokeWidth={2} strokeDasharray="4 3" />
         )}
@@ -199,6 +285,8 @@ function Person({
   sub,
   tone,
   label,
+  activity,
+  facing,
   onClick,
 }: {
   name: string;
@@ -210,6 +298,8 @@ function Person({
   sub: string;
   tone: string;
   label: string;
+  activity?: Activity;
+  facing?: number;
   onClick: () => void;
 }) {
   const { at, walking, duration } = useWalk(target);
@@ -239,6 +329,8 @@ function Person({
         selected={selected}
         dim={dim}
         walking={walking}
+        activity={activity}
+        facing={facing}
       />
       <Label name={name} sub={sub} tone={tone} />
     </g>
@@ -293,6 +385,9 @@ function Desk({
       {working && (
         <g stroke="#7ee0b0" strokeWidth={1.2} strokeLinecap="round">
           <path d="M-14 -49 h12 M-14 -45 h20 M-14 -41 h9" />
+          <rect x={-3} y={-43} width={2} height={5} fill="#7ee0b0" stroke="none">
+            <animate attributeName="opacity" values="1;0;1" dur="1.2s" repeatCount="indefinite" />
+          </rect>
         </g>
       )}
       {offline && (
@@ -306,6 +401,11 @@ function Desk({
       {/* mug, papers, sticky note and a small desk lamp */}
       <circle cx={34} cy={-28} r={4} fill="#fff" stroke="#c9c2b6" />
       <path d="M38 -28 q4 0 4 3" stroke="#c9c2b6" fill="none" />
+      {working && (
+        <path d="M32 -33 q-1.5 -2.5 0 -5 M36 -33 q1.5 -2.5 0 -5" stroke="#b8b2a6" strokeWidth={0.8} fill="none" strokeLinecap="round">
+          <animate attributeName="opacity" values="0.15;0.7;0.15" dur="3s" repeatCount="indefinite" />
+        </path>
+      )}
       <rect x={-44} y={-30} width={13} height={10} rx={1} fill="#f2d04c" transform="rotate(-7 -37 -25)" />
       <rect x={-28} y={-31} width={14} height={9} rx={1} fill="#fffdf8" stroke="#d8d0c0" />
       <circle cx={-38} cy={-42} r={3} fill={working ? "#f2c94c" : "#c9c2b6"} />
@@ -318,19 +418,105 @@ function Desk({
   );
 }
 
-function PingPong() {
+// The rally: one looping path, so the ball really crosses the net, bounces on
+// each half and comes back from the other paddle.
+const RALLY =
+  "M 682 132 Q 694 150 706 148 Q 716 146 722 128 Q 726 122 728 122 " +
+  "Q 733 122 738 130 Q 744 146 752 148 Q 762 148 774 132 " +
+  "Q 762 148 752 142 Q 744 140 738 128 Q 733 122 728 122 " +
+  "Q 722 122 716 132 Q 710 146 700 148 Q 694 148 682 132 Z";
+
+// A friendly score that keeps ticking with the clock (no state of its own).
+function pingPongScore(now: number): [number, number] {
+  const tick = Math.floor(now / 4000);
+  return [7 + (tick % 5), 6 + ((tick * 3) % 5)];
+}
+
+function Paddle({ x, y, side, active }: { x: number; y: number; side: number; active: boolean }) {
+  // Each paddle swings when the ball reaches it: the left one at the start of
+  // the rally, the right one at its middle.
+  const swing =
+    side === 1
+      ? { keyTimes: "0;0.04;0.14;1", values: "0;-20;0;0" }
+      : { keyTimes: "0;0.46;0.54;0.64;1", values: "0;0;20;0;0" };
   return (
-    <g>
-      <rect x={676} y={114} width={104} height={48} rx={4} fill="#3f7d5a" stroke="#2c5a40" />
-      <rect x={676} y={114} width={104} height={48} rx={4} fill="none" stroke="#f4f1e8" strokeWidth={1.5} />
-      <path d="M728 114 v48" stroke="#f4f1e8" strokeWidth={2} />
-      <circle cx={704} cy={132} r={5} fill="#fff" stroke="#c9c2b6" />
-      <circle cx={752} cy={144} r={5} fill="#fff" stroke="#c9c2b6" />
+    <g transform={`translate(${x} ${y})`}>
+      <g>
+        {active && (
+          <animateTransform
+            attributeName="transform"
+            type="rotate"
+            values={swing.values}
+            keyTimes={swing.keyTimes}
+            dur="2.4s"
+            repeatCount="indefinite"
+          />
+        )}
+        <ellipse cx={0} cy={-8} rx={7} ry={5.4} fill="#c22626" stroke="#8f1c1c" strokeWidth={1} />
+        <path d="M0 -3 v9" stroke="#8a5a3b" strokeWidth={2.4} strokeLinecap="round" />
+      </g>
     </g>
   );
 }
 
-function Billiards() {
+function PingPong({ players, now }: { players: number; now: number }) {
+  const rally = players >= 2;
+  const [left, right] = pingPongScore(now);
+  return (
+    <g>
+      <rect x={676} y={114} width={104} height={48} rx={4} fill="#3f7d5a" stroke="#2c5a40" />
+      <rect x={676} y={114} width={104} height={48} rx={4} fill="none" stroke="#f4f1e8" strokeWidth={1.5} />
+      <path d="M728 112 v52" stroke="#f4f1e8" strokeWidth={2} />
+      <circle cx={728} cy={112} r={2} fill="#f4f1e8" />
+      <circle cx={728} cy={164} r={2} fill="#f4f1e8" />
+      <Paddle x={672} y={136} side={1} active={rally} />
+      <Paddle x={784} y={136} side={-1} active={rally} />
+      {rally && (
+        <>
+          {/* the ball, with a soft shadow on the table */}
+          <g>
+            <animateMotion dur="2.4s" repeatCount="indefinite" path={RALLY} />
+            <ellipse cx={0} cy={4} rx={2.4} ry={1} fill="#000" opacity={0.12} />
+          </g>
+          <g>
+            <animateMotion dur="2.4s" repeatCount="indefinite" path={RALLY} />
+            <circle r={2.5} fill="#fff" stroke="#b8b2a6" strokeWidth={0.6} />
+          </g>
+          {/* the bounce marks on each half */}
+          {[[706, 148], [752, 148]].map(([x, y]) => (
+            <circle key={`bounce-${x}`} cx={x} cy={y} r={5} fill="none" stroke="#fff" strokeWidth={1}>
+              <animate
+                attributeName="opacity"
+                values="0;0.6;0;0;0.6;0"
+                keyTimes="0;0.13;0.22;0.66;0.79;0.88"
+                dur="2.4s"
+                repeatCount="indefinite"
+              />
+            </circle>
+          ))}
+        </>
+      )}
+      {/* the scoreboard on the wall */}
+      <g transform="translate(760 56)">
+        <rect width={72} height={26} rx={4} fill="#2c3550" stroke="#1d2438" />
+        <text x={16} y={17} fontSize={11} fontWeight={700} textAnchor="middle" fill="#7ee0b0" fontFamily="ui-monospace, monospace">
+          {left}
+        </text>
+        <text x={36} y={17} fontSize={11} textAnchor="middle" fill="#8d97a3">
+          :
+        </text>
+        <text x={56} y={17} fontSize={11} fontWeight={700} textAnchor="middle" fill="#f2b14c" fontFamily="ui-monospace, monospace">
+          {right}
+        </text>
+        <circle cx={8} cy={21} r={1.8} fill="#c22626">
+          {rally && <animate attributeName="opacity" values="1;0.2;1" dur="1s" repeatCount="indefinite" />}
+        </circle>
+      </g>
+    </g>
+  );
+}
+
+function Billiards({ players }: { players: number }) {
   const pockets: [number, number][] = [
     [682, 238],
     [730, 236],
@@ -349,22 +535,58 @@ function Billiards() {
       <circle cx={712} cy={262} r={4} fill="#f2d04c" />
       <circle cx={724} cy={256} r={4} fill="#c22626" />
       <circle cx={722} cy={270} r={4} fill="#2557d6" />
-      <circle cx={746} cy={260} r={4} fill="#f7f4ee" />
+      {players > 0 ? (
+        <circle r={4} fill="#f7f4ee" stroke="#c9c2b6" strokeWidth={0.6}>
+          <animateMotion
+            dur="4s"
+            repeatCount="indefinite"
+            path="M 706 268 Q 718 274 730 266 Q 738 260 730 252 Q 718 246 706 254 Q 700 260 706 268 Z"
+          />
+        </circle>
+      ) : (
+        <circle cx={746} cy={260} r={4} fill="#f7f4ee" />
+      )}
       <path d="M748 274 l12 10" stroke="#c9a227" strokeWidth={2} strokeLinecap="round" />
     </g>
   );
 }
 
-function CoffeeCorner() {
+function CoffeeCorner({ brewing }: { brewing: boolean }) {
   return (
     <g>
       <rect x={852} y={330} width={48} height={84} rx={5} fill="#d9cbb4" stroke="#b8a98f" />
-      <rect x={860} y={338} width={32} height={28} rx={3} fill="#4a4f57" />
-      <rect x={866} y={344} width={20} height={12} rx={2} fill="#8d97a3" />
-      <path d="M858 374 h36" stroke="#b8a98f" />
-      <circle cx={876} cy={386} r={4} fill="#f4f1e8" stroke="#b8a98f" />
-      <path d="M872 382 q4 -6 8 0" stroke="#b8a98f" fill="none" />
-      <path d="M872 378 q-2 -5 1 -7 M880 378 q2 -5 -1 -7" stroke="#b8a98f" fill="none" strokeLinecap="round" />
+      {/* the machine */}
+      <rect x={857} y={335} width={38} height={45} rx={4} fill="#4a4f57" stroke="#2c3138" />
+      <rect x={863} y={341} width={26} height={12} rx={2} fill="#8d97a3" />
+      <circle cx={869} cy={347} r={1.8} fill="#c22626">
+        <animate attributeName="opacity" values="1;0.2;1" dur="1.4s" repeatCount="indefinite" />
+      </circle>
+      <rect x={869} y={357} width={14} height={5} rx={1.5} fill="#2c3138" />
+      <path d="M865 365 h22" stroke="#2c3138" strokeWidth={2} />
+      {/* the drip, while it brews */}
+      <circle cx={876} cy={370} r={1.3} fill="#6b4226">
+        {brewing && <animate attributeName="cy" values="366;380" dur="1.2s" repeatCount="indefinite" />}
+        {brewing && <animate attributeName="opacity" values="0;1;1;0" dur="1.2s" repeatCount="indefinite" />}
+      </circle>
+      {/* the cup, and its steam */}
+      <rect x={870} y={382} width={12} height={8} rx={2} fill="#fff" stroke="#b8a98f" />
+      <path d="M882 384 q4 0 4 2.5 q0 2.5 -4 2.5" fill="none" stroke="#b8a98f" />
+      <path d="M873 379 q-2 -4 0 -7 M879 379 q2 -4 0 -7" stroke="#b8a98f" fill="none" strokeLinecap="round">
+        <animate attributeName="opacity" values="0.15;0.8;0.15" dur="3s" repeatCount="indefinite" />
+      </path>
+      {/* the shelf of cups */}
+      <path d="M856 397 h40" stroke="#b8a98f" strokeWidth={2} />
+      {[862, 872, 882].map((x) => (
+        <g key={x}>
+          <rect x={x} y={390} width={7} height={6} rx={1.5} fill="#fff" stroke="#b8a98f" strokeWidth={0.7} />
+          <path d={`M${x + 7} 391 q2 0 2 1.5 q0 1.5 -2 1.5`} fill="none" stroke="#b8a98f" strokeWidth={0.6} />
+        </g>
+      ))}
+      {/* a jar of coffee beans */}
+      <rect x={862} y={404} width={12} height={9} rx={2} fill="#8a5a3b" stroke="#6d4a30" />
+      <circle cx={866} cy={408} r={1.2} fill="#4a2e1a" />
+      <circle cx={870} cy={407} r={1.2} fill="#4a2e1a" />
+      <rect x={884} y={404} width={9} height={9} rx={2} fill="#e9dfd0" stroke="#b8a98f" />
     </g>
   );
 }
@@ -385,9 +607,69 @@ function Sofa() {
 function Plant({ x, y }: { x: number; y: number }) {
   return (
     <g transform={`translate(${x} ${y})`}>
-      <rect x={-10} y={4} width={20} height={14} rx={3} fill="#b5654a" />
-      <path d="M0 4 C-14 -6 -10 -18 0 -20 C10 -18 14 -6 0 4" fill="#4f8b5a" />
-      <path d="M0 4 C-6 -4 -4 -14 0 -16 C4 -14 6 -4 0 4" fill="#67a86f" />
+      <g>
+        <animateTransform
+          attributeName="transform"
+          type="rotate"
+          values="0 0 4; 2 0 4; 0 0 4; -2 0 4; 0 0 4"
+          dur="7s"
+          begin={`${(x + y) % 4}s`}
+          repeatCount="indefinite"
+        />
+        <rect x={-10} y={4} width={20} height={14} rx={3} fill="#b5654a" />
+        <path d="M0 4 C-14 -6 -10 -18 0 -20 C10 -18 14 -6 0 4" fill="#4f8b5a" />
+        <path d="M0 4 C-6 -4 -4 -14 0 -16 C4 -14 6 -4 0 4" fill="#67a86f" />
+      </g>
+    </g>
+  );
+}
+
+// The office cat by the sofa: it breathes, and its tail never stops moving.
+function Cat({ x, y }: { x: number; y: number }) {
+  return (
+    <g transform={`translate(${x} ${y})`}>
+      <ellipse cx={0} cy={0} rx={11} ry={6} fill="#d99a5b">
+        <animate attributeName="ry" values="6;6.8;6" dur="2.6s" repeatCount="indefinite" />
+      </ellipse>
+      <circle cx={-9} cy={-3} r={4.5} fill="#d99a5b" />
+      <path d="M-12 -6 l-1 -4 l3 2 M-7 -6 l1 -4 l-2 2" fill="#d99a5b" />
+      <path d="M-11 -2 q1.5 1 3 0" stroke="#8a5a3b" strokeWidth={0.7} fill="none" />
+      <g>
+        <animateTransform
+          attributeName="transform"
+          type="rotate"
+          values="0 8 -1; -14 8 -1; 0 8 -1"
+          dur="3.4s"
+          repeatCount="indefinite"
+        />
+        <path d="M8 -1 q6 -4 4 -8" stroke="#d99a5b" strokeWidth={2} fill="none" strokeLinecap="round" />
+      </g>
+    </g>
+  );
+}
+
+// A little radio on the side table, with two notes floating out of it.
+function Radio() {
+  return (
+    <g transform="translate(770 398)">
+      <rect width={24} height={20} rx={3} fill="#c9b795" stroke="#b8a98f" />
+      <rect x={5} y={5} width={14} height={9} rx={1} fill="#4a4f57" />
+      <circle cx={9} cy={9.5} r={1.4} fill="#7ee0b0">
+        <animate attributeName="opacity" values="1;0.2;1" dur="0.7s" repeatCount="indefinite" />
+      </circle>
+      <circle cx={14} cy={9.5} r={1.4} fill="#f2b14c">
+        <animate attributeName="opacity" values="0.2;1;0.2" dur="0.9s" repeatCount="indefinite" />
+      </circle>
+      <text x={7} y={-3} fontSize={7} fill="#8a8375">
+        ♪
+        <animateTransform attributeName="transform" type="translate" values="0 0;0 -9" dur="3s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0;0.9;0" dur="3s" repeatCount="indefinite" />
+      </text>
+      <text x={14} y={-8} fontSize={8} fill="#8a8375">
+        ♪
+        <animateTransform attributeName="transform" type="translate" values="0 0;0 -10" dur="3.8s" begin="1.2s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0;0.9;0" dur="3.8s" begin="1.2s" repeatCount="indefinite" />
+      </text>
     </g>
   );
 }
@@ -452,10 +734,19 @@ function Sleeper({
     >
       <title>{`${name} · asleep (offline)`}</title>
       {bag && <rect x={-42} y={-11} width={84} height={22} rx={11} fill="#c9b8d8" stroke="#a894bd" />}
-      <circle cx={-30} cy={0} r={6.5} fill="#f2c9a0" stroke="#00000022" />
-      <path d="M-36 -2 a6.5 6.5 0 0 1 13 0 z" fill="#3b2f2a" />
-      <rect x={-22} y={-8} width={48} height={16} rx={7} fill={shirt} stroke="#00000018" />
-      <path d="M-18 -8 v16 M-8 -8 v16" stroke="#ffffff44" />
+      <g>
+        <animateTransform
+          attributeName="transform"
+          type="scale"
+          values="1 1;1.02 1.05;1 1"
+          dur="3.4s"
+          repeatCount="indefinite"
+        />
+        <circle cx={-30} cy={0} r={6.5} fill="#f2c9a0" stroke="#00000022" />
+        <path d="M-36 -2 a6.5 6.5 0 0 1 13 0 z" fill="#3b2f2a" />
+        <rect x={-22} y={-8} width={48} height={16} rx={7} fill={shirt} stroke="#00000018" />
+        <path d="M-18 -8 v16 M-8 -8 v16" stroke="#ffffff44" />
+      </g>
       <text x={-30} y={13} textAnchor="middle" fontSize={6.5} fill={MUTED}>
         {name}
       </text>
@@ -525,6 +816,9 @@ export default function OfficeView({
   const extra = sorted.length - shown.length;
   const idle = shown.filter((a) => a.status === "idle");
   const sleepers = shown.filter((a) => a.status === "offline");
+  // Which idle worker is at which lounge spot (the same order the people use).
+  const spotOf = new Map(idle.map((a, index) => [a.agent_id, LOUNGE_SPOTS[index % LOUNGE_SPOTS.length]]));
+  const at = (what: string) => [...spotOf.values()].filter((spot) => spot.what === what).length;
 
   const cols = 3;
   const rows = Math.max(1, Math.ceil(shown.length / cols));
@@ -591,6 +885,12 @@ export default function OfficeView({
               <rect x={x} y={20} width={110} height={10} fill={sky} />
               <path d={`M${x + 55} 20 v10`} stroke={WALL} strokeWidth={2} />
               <path d={`M${x} 20 h110`} stroke="#b8a98f" strokeWidth={1.5} />
+              {night &&
+                [[x + 20, 25], [x + 66, 24], [x + 92, 26]].map(([sx, sy], n) => (
+                  <circle key={`star-${n}`} cx={sx} cy={sy} r={0.9} fill="#f4f1e8">
+                    <animate attributeName="opacity" values="0.1;1;0.1" dur={`${2 + n}s`} repeatCount="indefinite" />
+                  </circle>
+                ))}
             </g>
           ))}
           {night && <circle cx={755} cy={25} r={3.5} fill="#f4f1e8" />}
@@ -629,7 +929,13 @@ export default function OfficeView({
             <rect width={54} height={34} rx={4} fill="#e9edf1" stroke="#aeb8c0" />
             <rect x={6} y={-6} width={42} height={10} rx={2} fill="#fffdf8" stroke="#d8d0c0" />
             <rect x={10} y={10} width={34} height={8} rx={1} fill="#c9d2da" />
-            <circle cx={44} cy={28} r={2} fill="#17803d" />
+            <rect x={13} y={14} width={28} height={2} rx={1} fill="#fffdf8">
+              <animate attributeName="y" values="14;26;26" keyTimes="0;0.5;1" dur="7s" repeatCount="indefinite" />
+              <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.5;0.6" dur="7s" repeatCount="indefinite" />
+            </rect>
+            <circle cx={44} cy={28} r={2} fill="#17803d">
+              <animate attributeName="opacity" values="1;0.2;1" dur="2s" repeatCount="indefinite" />
+            </circle>
           </g>
           <g transform="translate(58 602)">
             <rect width={54} height={42} rx={3} fill="#9aa6b0" stroke="#7d8994" />
@@ -643,14 +949,24 @@ export default function OfficeView({
             {Array.from({ length: 5 }, (_, i) => (
               <g key={`unit-${i}`}>
                 <rect x={5} y={7 + i * 16} width={36} height={11} rx={2} fill="#4a5260" />
-                <circle cx={13} cy={12.5 + i * 16} r={1.8} fill={i % 2 ? "#7ee0b0" : "#f2b14c"} />
-                <circle cx={20} cy={12.5 + i * 16} r={1.8} fill="#5bc0de" />
+                <circle cx={13} cy={12.5 + i * 16} r={1.8} fill={i % 2 ? "#7ee0b0" : "#f2b14c"}>
+                  <animate attributeName="opacity" values="1;0.15;1" dur={`${1.2 + (i % 3) * 0.5}s`} repeatCount="indefinite" />
+                </circle>
+                <circle cx={20} cy={12.5 + i * 16} r={1.8} fill="#5bc0de">
+                  <animate attributeName="opacity" values="0.2;1;0.2" dur={`${0.9 + (i % 4) * 0.4}s`} repeatCount="indefinite" />
+                </circle>
               </g>
             ))}
           </g>
           <g transform="translate(552 608)">
             <rect x={0} y={0} width={22} height={34} rx={4} fill="#dfe7ee" stroke="#aeb8c0" />
             <rect x={4} y={6} width={14} height={14} rx={3} fill="#7aa7ff" />
+            {[0, 1, 2].map((n) => (
+              <circle key={n} cx={7 + n * 4} cy={18} r={1.1} fill="#fff">
+                <animate attributeName="cy" values="18;8" dur={`${2.2 + n * 0.6}s`} begin={`${n * 0.8}s`} repeatCount="indefinite" />
+                <animate attributeName="opacity" values="0;0.8;0" dur={`${2.2 + n * 0.6}s`} begin={`${n * 0.8}s`} repeatCount="indefinite" />
+              </circle>
+            ))}
             <circle cx={11} cy={26} r={3} fill="#9aa6b0" />
           </g>
           <Plant x={452} y={624} />
@@ -667,18 +983,26 @@ export default function OfficeView({
 
           <WallClock now={now} />
 
-          {/* lounge furniture */}
+          {/* lounge furniture: the pieces come alive with the people using them */}
           <rect x={632} y={356} width={150} height={96} rx={10} fill="#efe0da" />
           <rect x={660} y={218} width={140} height={90} rx={10} fill="#efe0da" />
-          <PingPong />
-          <Billiards />
-          <CoffeeCorner />
+          <PingPong players={at("pingpong")} now={now} />
+          <Billiards players={at("billiards")} />
+          <CoffeeCorner brewing={at("coffee") > 0} />
           <Sofa />
+          <Radio />
           {/* wall TV and dartboard */}
           <g transform="translate(632 48)">
             <rect width={74} height={44} rx={3} fill="#2c3550" stroke="#1d2438" />
             <rect x={4} y={4} width={66} height={36} rx={2} fill="#3a4668" />
             <path d="M10 30 l14 -14 l10 8 l14 -16" stroke="#7ee0b0" strokeWidth={1.5} fill="none" />
+            <circle cx={20} cy={20} r={2.6} fill="#f2b14c">
+              <animate attributeName="cx" values="12;58;12" dur="6s" repeatCount="indefinite" />
+              <animate attributeName="cy" values="20;16;24;18;20" dur="3s" repeatCount="indefinite" />
+            </circle>
+            <circle cx={66} cy={40} r={1.6} fill="#c22626">
+              <animate attributeName="opacity" values="1;0.25;1" dur="2.2s" repeatCount="indefinite" />
+            </circle>
             <rect x={30} y={44} width={14} height={5} fill="#1d2438" />
           </g>
           <g transform="translate(872 72)">
@@ -690,13 +1014,8 @@ export default function OfficeView({
           </g>
           <Plant x={916} y={168} />
           <Plant x={916} y={318} />
-          {/* a cat asleep by the sofa */}
-          <g transform="translate(796 410)">
-            <ellipse cx={0} cy={0} rx={11} ry={6} fill="#d99a5b" />
-            <circle cx={-9} cy={-3} r={4.5} fill="#d99a5b" />
-            <path d="M-12 -6 l-1 -4 l3 2 M-7 -6 l1 -4 l-2 2" fill="#d99a5b" />
-            <path d="M8 -1 q6 -4 4 -8" stroke="#d99a5b" strokeWidth={2} fill="none" />
-          </g>
+          {/* the office cat, asleep by the sofa */}
+          <Cat x={812} y={414} />
 
           {/* dormitory: offline models sleep here */}
           <text x={620} y={462} fontSize={7} fill={MUTED} letterSpacing={1}>
@@ -730,8 +1049,15 @@ export default function OfficeView({
               <>
                 <circle cx={-4} cy={-4} r={4} fill="#f4f1e8" />
                 <circle cx={-6} cy={-5} r={4} fill="#2b3a67" />
-                <circle cx={5} cy={2} r={1} fill="#f4f1e8" />
-                <circle cx={3} cy={-7} r={0.8} fill="#f4f1e8" />
+                <circle cx={5} cy={2} r={1} fill="#f4f1e8">
+                  <animate attributeName="opacity" values="0.2;1;0.2" dur="2.6s" repeatCount="indefinite" />
+                </circle>
+                <circle cx={3} cy={-7} r={0.8} fill="#f4f1e8">
+                  <animate attributeName="opacity" values="1;0.2;1" dur="3.4s" repeatCount="indefinite" />
+                </circle>
+                <path d="M-9 -6 l5 2" stroke="#f4f1e8" strokeWidth={0.8} strokeLinecap="round">
+                  <animate attributeName="opacity" values="0;0;1;0;0" keyTimes="0;0.9;0.93;0.97;1" dur="9s" repeatCount="indefinite" />
+                </path>
               </>
             ) : (
               <circle cx={3} cy={-3} r={5} fill="#f2c94c" />
@@ -770,18 +1096,20 @@ export default function OfficeView({
             );
           })}
 
-          {/* people: at a desk when busy or offline, in the lounge when idle */}
+          {/* people: at a desk when busy, in the lounge when idle */}
           {shown.map((agent, i) => {
             if (agent.status === "offline") return null;
             const isIdle = agent.status === "idle";
-            const idleIndex = idle.findIndex((a) => a.agent_id === agent.agent_id);
-            const spot = LOUNGE_SPOTS[idleIndex % LOUNGE_SPOTS.length];
+            const spot = spotOf.get(agent.agent_id) ?? LOUNGE_SPOTS[0];
             const deskX = 60 + cellW * ((i % cols) + 0.5);
             const deskY = 90 + cellH * (Math.floor(i / cols) + 0.5);
             const target = isIdle ? { x: spot.x, y: spot.y } : { x: deskX, y: deskY + 34 * scale };
             const info = statusInfo(agent.status);
             const tone = STATUS_COLOR[info.tone] ?? STATUS_COLOR.info;
             const selected = selectedId === agent.agent_id;
+            const activity = isIdle ? (spot.what as Activity) : undefined;
+            // The two ping-pong and billiard players look at each other.
+            const facing = isIdle && (spot.what === "pingpong" || spot.what === "billiards") && spot.x > 728 ? -1 : 1;
             const sub =
               agent.status === "busy" && agent.current_task_id
                 ? `#${shortId(agent.current_task_id)}`
@@ -792,11 +1120,13 @@ export default function OfficeView({
                 name={agent.name}
                 shirt={SHIRTS[i % SHIRTS.length]}
                 target={target}
-                seated={!isIdle}
+                seated={!isIdle || spot.what === "sofa"}
                 selected={selected}
                 dim={false}
                 sub={sub}
                 tone={tone}
+                activity={activity}
+                facing={facing}
                 label={`${agent.name}, ${info.label}`}
                 onClick={() => onSelect(agent.agent_id)}
               />
