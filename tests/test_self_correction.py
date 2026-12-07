@@ -251,7 +251,7 @@ def test_the_generated_tests_run_and_failures_are_sent_back():
 def test_some_failing_tests_are_accepted_after_the_last_correction(real_mode):
     tests = MOCK_FILES["tests/test_app.py"] + FAILING_TEST
     groups = len(executor.prompts.TESTING_GROUPS)
-    rounds = 1 + executor.FIX_ROUNDS
+    rounds = 1 + executor.FIX_ROUNDS_HARD
     calls = real_mode(*[answer({"tests/test_app.py": tests})] * (groups * rounds))
     result = executor.execute(make_testing_payload())
     assert len(calls) == groups * rounds

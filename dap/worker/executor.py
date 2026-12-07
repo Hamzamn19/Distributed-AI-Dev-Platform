@@ -133,6 +133,9 @@ def check_output(payload: DapTaskPayload, output: DapTaskOutput) -> None:
 
 
 FIX_ROUNDS = 2          # extra answers the model may give after a failed check
+# The database and testing answers are checked by running code, and one more
+# round is cheap next to a failed card: they get one extra correction.
+FIX_ROUNDS_HARD = 3
 REPEAT_TEMPERATURE = 0.7  # for the answer after one that repeated the previous answer
 
 _stop_event = threading.Event()  # set when the running task is cancelled (A2A CancelTask)
@@ -331,14 +334,21 @@ for table in tables:
     if not isinstance(call(f"get_{one}", record["id"]), dict):
         sys.exit(f"get_{one}({record['id']}) does not find the record add_{one} just added")
     if inspect.signature(getattr(database, f"list_{table}")).parameters:
-        needle = next((str(v) for v in record.values()
-                       if isinstance(v, str) and len(v.strip()) >= 3), None)
-        if needle:
-            hits = call(f"list_{table}", needle)
-            if not any(isinstance(r, dict) and r.get("id") == record["id"] for r in hits or []):
-                sys.exit(f"list_{table}({needle!r}) does not find the record add_{one} just "
-                         "added: the search must really filter a text column, for example "
-                         "sql += ' WHERE <text column> LIKE ?' with (f'%{search}%',).")
+        needles = [str(v) for v in record.values()
+                   if isinstance(v, str) and len(v.strip()) >= 3][:5]
+        if needles:
+            found = False
+            for needle in needles:
+                hits = call(f"list_{table}", needle)
+                if any(isinstance(r, dict) and r.get("id") == record["id"]
+                       for r in hits or []):
+                    found = True
+                    break
+            if not found:
+                sys.exit(f"list_{table}(...) does not find the record add_{one} just added "
+                         f"(tried {needles!r}): the search must really filter a text column, "
+                         "for example sql += ' WHERE <text column> LIKE ?' with "
+                         "(f'%{search}%',).")
         misses = call(f"list_{table}", "zzqxjv77")
         if any(isinstance(r, dict) and r.get("id") == record["id"] for r in misses or []):
             sys.exit("list_<things>(search) ignores the search: a search that matches "
@@ -945,7 +955,9 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
     last_output: DapTaskOutput | None = base
     last_good: DapTaskOutput | None = None
     last_text = ""
-    for round_number in range(1 + FIX_ROUNDS):
+    rounds = (FIX_ROUNDS_HARD if payload.type in (TaskType.DATABASE, TaskType.TESTING)
+              else FIX_ROUNDS)
+    for round_number in range(1 + rounds):
         if cancel_requested():
             raise TaskCanceled("cancelled by the user")
         # plain text blocks; RuntimeError: model down — streamed, so the master's
@@ -1008,7 +1020,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         if output is not None:
             last_output = output
         last_text = answer.text
-        last_round = round_number == FIX_ROUNDS
+        last_round = round_number == rounds
         if not problem or (problem.startswith(TESTS_FAIL)
                            and (last_round or app_fault(problem))):
             output.prompt_tokens, output.completion_tokens = prompt_tokens, completion_tokens
@@ -1037,9 +1049,9 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         last_good.prompt_tokens, last_good.completion_tokens = prompt_tokens, completion_tokens
         last_good.duration_ms = duration_ms
         first_line = problem.splitlines()[0] if problem else "no answer"
-        last_good.summary += f" (kept after {FIX_ROUNDS} corrections: {first_line[:120]})"
+        last_good.summary += f" (kept after {rounds} corrections: {first_line[:120]})"
         return last_good
-    raise ValueError(f"still wrong after {FIX_ROUNDS} corrections: {problem}")
+    raise ValueError(f"still wrong after {rounds} corrections: {problem}")
 
 
 # ------------------------------------------------------------ the queue of A2A tasks
