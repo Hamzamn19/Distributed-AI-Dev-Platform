@@ -8,8 +8,8 @@ import Badge from "./Badge";
 import { TYPE_COLOR, TYPE_HINT } from "./TypeBadge";
 import { Bar } from "./ui";
 
-// The steps of a project in order: the four tasks (database -> backend -> frontend ->
-// testing), each written by one agent, then the master's check of the finished app.
+// The steps of a project in order: the file-scoped cards (database -> backend ->
+// frontend -> testing), each written by one agent, then the master's check of the app.
 export default function Pipeline({
   tasks,
   results,

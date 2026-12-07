@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 ATTEMPTS = 2  # first answer + one retry
 
-# Fixed order and dependencies of the four Sprint 3 tasks (contract section 12).
+# Fixed order and dependencies of the four area descriptions (contract section 12).
 ORDER = [TaskType.DATABASE, TaskType.BACKEND, TaskType.FRONTEND, TaskType.TESTING]
 DEPENDS_ON: dict[TaskType, list[TaskType]] = {
     TaskType.DATABASE: [],
@@ -55,8 +55,8 @@ Break the user's software requirement into small, concrete development tasks.
 Rules:
 - First list in "records" every kind of record of the requirement, as plural
   snake_case table names (for example "customers", "orders").
-- Produce exactly four tasks, one of each type: {_TYPE_NAMES}.
-- The four tasks build one small web application from a fixed template:
+- Produce exactly one area description of each type: {_TYPE_NAMES}.
+- The four areas build one small web application from a fixed template:
   database = SQLite tables and functions, backend = FastAPI routes under /api,
   frontend = one HTML page with JavaScript, testing = pytest tests of the API.
 - Every task covers ALL records: never give one record to one task and another

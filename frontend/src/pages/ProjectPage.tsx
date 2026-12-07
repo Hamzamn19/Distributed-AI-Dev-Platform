@@ -62,7 +62,7 @@ function nextStep(project: Project, tasks: Task[], acceptance: AcceptanceReport 
 
   if (project.status === "decomposing") return step("plan", "The master is planning", "It reads the requirement and splits it into tasks. This takes a few seconds.");
   if (tasks.length === 0)
-    return step("info", "Step 1 of 3: plan the work", "The master reads the requirement and splits it into four tasks: database, backend, frontend and testing.", "decompose", "Decompose");
+    return step("info", "Step 1 of 3: plan the work", "The master reads the requirement, writes a short brief of it and splits it into small file-scoped cards.", "decompose", "Decompose");
   if (!tasks.some((t) => t.assigned_agent_id))
     return step("info", "Step 2 of 3: choose the agents", "The master scores every online agent for every task (its skills, its role and how busy it is) and picks the best one.", "assign", "Assign agents");
   if (running) {

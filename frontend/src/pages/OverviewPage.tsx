@@ -18,7 +18,7 @@ const MAX_LENGTH = 12000;
 
 const STEPS = [
   ["Write the requirement", "Describe the application you need, in plain words."],
-  ["The master plans", "It splits the work into four tasks and picks an agent for each."],
+  ["The master plans", "It writes a brief of the requirement and splits the work into small cards; then it picks an agent for each."],
   ["Agents build, the master checks", "Each agent writes its part; the master then tests the finished app."],
 ];
 

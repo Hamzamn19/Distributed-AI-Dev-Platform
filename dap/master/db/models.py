@@ -90,10 +90,10 @@ class TaskModel(Base):
     assignment_reason: Mapped[str | None] = mapped_column(Text)
     attempt: Mapped[int] = mapped_column(Integer)
     # File-scoped cards (Sprint 5): what it writes, how it is accepted, why it failed.
-    target_files: Mapped[list[str]] = mapped_column(JSON, default=list)
-    acceptance: Mapped[list[str]] = mapped_column(JSON, default=list)
+    target_files: Mapped[list[str] | None] = mapped_column(JSON, default=list, nullable=True)
+    acceptance: Mapped[list[str] | None] = mapped_column(JSON, default=list, nullable=True)
     failure_kind: Mapped[str | None] = mapped_column(String, nullable=True)
-    lessons: Mapped[list[str]] = mapped_column(JSON, default=list)
+    lessons: Mapped[list[str] | None] = mapped_column(JSON, default=list, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     remote_task_id: Mapped[str | None] = mapped_column(String, nullable=True)
