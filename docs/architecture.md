@@ -39,6 +39,7 @@ how the parts work together.
 | Orchestrator | `dap/master/core/orchestrator.py` | Sends ready tasks to their workers over A2A, follows them, collects the results; one task at a time per file (locks); retries on another agent; escalation after the last attempt |
 | Gate | `dap/master/core/gate.py` | Deterministic check before a commit: the new files compile and import; the generated tests run and their counts are reported (a failing test does not block, it states a requirement) |
 | Context map | `dap/master/core/context.py` | A compact map of the project (functions, routes, classes) for the prompts and the UI |
+| Feature packs | `templates/features/`, `core/features.py` | Optional ready modules a project can choose (login, roles, CSV, audit log, dark mode, toasts): their files are installed before the first task and their instructions go into the cards |
 | Integrator | `dap/master/core/integrator.py` | Copies `templates/webapp/` into `workspace/<project_id>/`, writes each task's files, one git commit per task |
 | Database | `dap/master/db/` | SQLite: agents, projects (with the planning brief), tasks (card files, gate, failure kind, lessons), events, task results |
 | Worker | `dap/worker/` | A2A server, a queue that runs one task at a time with the local model, registration and heartbeats |
@@ -57,7 +58,8 @@ how the parts work together.
    measured capabilities (coding, reasoning, context), the role bonus and the
    current load. The best agent and the reason are stored: the answer to "why
    did this task go to this agent?"
-4. **Run.** The orchestrator sends every card whose dependencies are completed
+4. **Run.** The orchestrator installs the ready files of the chosen feature packs,
+   then sends every card whose dependencies are completed
    to its agent's A2A server (`POST /message:send`) with the requirement, its
    target files, the files of the tasks it depends on, a map of the project and
    the lessons of its earlier attempts. Cards that write the same file wait for
@@ -76,6 +78,23 @@ how the parts work together.
    runnable application (`uvicorn backend.main:app`) whose git log shows which
    agent wrote which part. The acceptance check tries its pages and routes.
    Failed cards can be escalated into one revision card that gets their errors.
+
+## Feature packs
+
+A project may choose optional ready modules when it is created (`POST /projects`
+with `features: ["auth", "csv_export"]`; the web interface shows a checkbox per
+pack). `templates/features/<name>/` holds their `files/` (copied into the project
+before the first task, never written by an agent) and `instructions.md` (the exact
+integration lines, one section per card area). The available packs:
+
+| Pack | What it adds | Needs |
+| --- | --- | --- |
+| `auth` | users/sessions tables, login/logout/me routes, a login page | - |
+| `roles` | admin-only DELETE routes | `auth` |
+| `csv_export` | one `/api/<things>/export.csv` route per table and a download link | - |
+| `audit_log` | an audit table written by every change, and its route | - |
+| `dark_mode` | a ready light/dark switch | - |
+| `toasts` | small corner messages instead of `alert()` | - |
 
 ## Network
 

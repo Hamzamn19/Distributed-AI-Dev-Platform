@@ -393,9 +393,14 @@ def _dependency_files(run: _Run, task: Task) -> list[GeneratedFile]:
         for file in run.files.get(dep, []):
             files[file.path] = file
     # The ready files of the feature packs are part of the project too: the worker
-    # must see them to import them (auth.py and friends).
+    # must see them to import them (auth.py and friends), but only the ones of the
+    # folders it works on (a database card does not need the page's scripts).
+    wanted = {path.split("/")[0] for path in _targets(task)}
+    if task.type == TaskType.TESTING:
+        wanted = {"backend"}
     for file in features.pack_files(run.features):
-        files.setdefault(file.path, file)
+        if file.path.split("/")[0] in wanted:
+            files.setdefault(file.path, file)
     # The tests call the API; the page is not what they check, and it is the biggest
     # file, so the testing task gets the backend files only (a shorter prompt).
     if task.type == TaskType.TESTING:
