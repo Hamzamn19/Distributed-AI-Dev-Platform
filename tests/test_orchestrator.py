@@ -435,3 +435,16 @@ def test_two_tasks_never_edit_the_same_file_at_once(db):
                                     poll_interval=0) == ProjectStatus.COMPLETED
     # The second task is sent only after the first one finished with the file.
     assert fake.events.index(("done", "database")) < fake.events.index(("send", "backend"))
+
+
+def test_a_retry_gets_the_error_of_the_earlier_attempt(db):
+    agent("a1"), agent("a2")
+    pid, _ = project(("db", TaskType.DATABASE, [], "a1"))
+    fake = FakeA2A(fail=("database",))
+    assert orchestrator.run_project(pid, client=fake,
+                                    poll_interval=0) == ProjectStatus.FAILED
+    assert len(fake.sent) == 3  # a1, then the other agent, then a1 again
+    assert any("model broke" in error for error in fake.sent[1][1].previous_errors)
+    (task,) = repositories.list_tasks(pid)
+    assert task.failure_kind == "worker"
+    assert task.lessons  # what failed is kept for the next attempt

@@ -558,6 +558,21 @@ export default function ProjectPage() {
                           </p>
                         </div>
                       )}
+                      {result?.gate && (
+                        <div>
+                          <p className="text-xs font-medium text-muted">Gate before the commit</p>
+                          <ul className="mt-1 space-y-0.5 text-xs">
+                            {result.gate.checks.map((check) => (
+                              <li key={check.name} style={{ color: check.ok ? fg("ok") : fg("bad") }}>
+                                {check.ok ? "✓" : "✗"} {check.name}{check.detail ? `: ${check.detail}` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                          {result.gate.tests && (
+                            <p className="mt-1 text-xs text-muted">Tests: {result.gate.tests.summary}</p>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </details>
                 );

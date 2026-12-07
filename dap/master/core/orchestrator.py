@@ -414,8 +414,10 @@ def _send(run: _Run, task: Task) -> None:
         task = repositories.assign_task(task.id, agent.agent_id, f"reassigned at run: {reason}")
         logger.info("Task %s reassigned to %s", task.title, agent.agent_id)
 
-    previous_errors = [r.error for r in results.list_task_results(task.id)
-                       if not r.success and r.error][-3:]
+    previous_errors = list(task.lessons or [])
+    previous_errors += [r.error for r in results.list_task_results(task.id)
+                        if not r.success and r.error]
+    previous_errors = list(dict.fromkeys(previous_errors))[-3:]
     payload = DapTaskPayload(
         task_id=task.id, project_id=run.project_id, type=task.type, title=task.title,
         description=task.description, requirement_text=run.requirement_text,
