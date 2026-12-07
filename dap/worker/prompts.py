@@ -105,11 +105,13 @@ def template_text(path: str) -> str:
 
 
 def build_messages(payload: DapTaskPayload, testing_group: str = "",
-                   current_tests: str = "") -> list[dict]:
+                   current_tests: str = "", schema_group: str = "",
+                   current_schema: str = "") -> list[dict]:
     """The messages of one task; a testing task is asked for one group at a time.
 
     testing_group names the group to add, and current_tests is the file written by
     the earlier groups: the answer is the whole file, old tests kept, new ones added.
+    schema_group and current_schema do the same for one table of backend/database.py.
     """
     allowed = ", ".join(payload.target_files)
     # A revision task starts from the files the agents already wrote, not from the
@@ -154,12 +156,19 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
             "tests from earlier groups: keep every one of them exactly as it is and add "
             "only the tests of this group. Answer with the whole tests/test_app.py (old "
             "and new tests), not only the new ones.")
+    if schema_group:
+        system += (
+            "\nThis answer is one table of backend/database.py. The file already has the "
+            "other tables: keep every one of them exactly as it is, and add only the "
+            "table of this step (with its sample data). Answer with the whole "
+            "backend/database.py, not only the new part.")
     parts = [
         f"Requirement of the application:\n{payload.requirement_text.strip()}",
         f"Your task: {payload.title}\n{payload.description}",
     ]
     for path in payload.target_files:
-        template = "" if revision or (testing_group and current_tests) else template_text(path)
+        template = ("" if revision or (testing_group and current_tests)
+                    or (schema_group and current_schema) else template_text(path))
         if template:
             parts.append(f"Template of {path} (fill it in):\n{template}")
     for file in payload.dependency_files:
@@ -173,6 +182,12 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
         parts.append(f"Group of tests to write now: {testing_group}.")
         if current_tests:
             parts.append("tests/test_app.py so far (keep every test in it):\n" + current_tests)
+    if schema_group:
+        parts.append(f"Table to add now: {schema_group} (with its columns, keys, checks "
+                     "and a few sample rows).")
+        if current_schema:
+            parts.append("backend/database.py so far (keep every table in it):\n"
+                         + current_schema)
     parts.append(f"Allowed paths: {json.dumps(payload.target_files)}")
     return [
         {"role": "system", "content": system},

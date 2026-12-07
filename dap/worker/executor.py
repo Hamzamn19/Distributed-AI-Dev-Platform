@@ -927,10 +927,70 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
         # The tests are one huge file: write them in small groups instead, each one
         # checked by running pytest, so one bad group costs a short correction.
         return _execute_testing(payload)
+    if payload.type == TaskType.DATABASE and payload.stage == "schema":
+        return _execute_database_schema(payload)
     return _answer_loop(payload, prompts.build_messages(payload))
 
 
 _TEST_DEF = re.compile(r"^def (?P<name>test_\w+) *\(", re.MULTILINE)
+_TABLE_DEF = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)")
+_RECORDS = re.compile(r"Records: (.+?)\. This task covers all of them\.")
+
+
+def _records_of(text: str) -> list[str]:
+    """The record names of the task description's "Records: ..." line."""
+    match = _RECORDS.search(text)
+    if not match:
+        return []
+    names = [name.strip().lower().replace(" ", "_") for name in match.group(1).split(",")]
+    return [name for name in names if name][:8]
+
+
+def _execute_database_schema(payload: DapTaskPayload) -> DapTaskOutput:
+    """Write the schema one table per small answer instead of the whole file at once.
+
+    A weak model often writes one broken CREATE TABLE among many; one table per
+    answer keeps every answer short, and the schema check (init_db runs) stops a
+    broken table before the next one is added.
+    """
+    records = _records_of(payload.description)
+    if len(records) < 2:
+        return _answer_loop(payload, prompts.build_messages(payload))
+    current = ""
+    prompt_tokens = completion_tokens = duration_ms = 0
+    written: list[str] = []
+    failed: list[str] = []
+    for index, record in enumerate(records, start=1):
+        if cancel_requested():
+            raise TaskCanceled("cancelled by the user")
+        base = (DapTaskOutput(summary="the schema written so far",
+                              files=[GeneratedFile(path="backend/database.py",
+                                                   content=current)])
+                if current else None)
+        try:
+            output = _answer_loop(
+                payload, prompts.build_messages(payload, schema_group=record,
+                                                current_schema=current),
+                base=base, label=f"table {record} ({index}/{len(records)})",
+                keep_tables=current, accept_partial=True)
+        except ValueError as exc:
+            logger.warning("Task %s, table %s not written: %s", payload.title, record, exc)
+            failed.append(record)
+            continue
+        current = next(f.content for f in output.files if f.path == "backend/database.py")
+        written.append(record)
+        prompt_tokens += output.prompt_tokens
+        completion_tokens += output.completion_tokens
+        duration_ms += output.duration_ms
+    if not written:
+        raise ValueError(f"no table was written (failed: {', '.join(failed)})")
+    summary = f"{payload.title}: {len(written)} of {len(records)} tables written"
+    if failed:
+        summary += f" (not written: {', '.join(failed)})"
+    return DapTaskOutput(summary=summary,
+                         files=[GeneratedFile(path="backend/database.py", content=current)],
+                         prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                         duration_ms=duration_ms)
 
 
 def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
@@ -983,7 +1043,8 @@ def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
 
 def _answer_loop(payload: DapTaskPayload, first: list[dict],
                  base: DapTaskOutput | None = None, label: str = "",
-                 keep_tests: str = "", accept_partial: bool = False) -> DapTaskOutput:
+                 keep_tests: str = "", keep_tables: str = "",
+                 accept_partial: bool = False) -> DapTaskOutput:
     messages = first
     prompt_tokens = completion_tokens = duration_ms = 0
     problem = previous = ""
@@ -1032,6 +1093,16 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                                 "these tests were in the file and are gone: "
                                 + ", ".join(gone) + ". Keep every test of the file so far "
                                 "and only add the tests of this group")
+            if keep_tables:
+                for file in output.files:
+                    if file.path == "backend/database.py":
+                        gone = [name for name in _TABLE_DEF.findall(keep_tables)
+                                if name not in set(_TABLE_DEF.findall(file.content))]
+                        if gone:
+                            raise ValueError(
+                                "these tables were in the file and are gone: "
+                                + ", ".join(gone) + ". Keep every table written so far "
+                                "and only add the new one")
             last_good = output
             if cancel_requested():
                 raise TaskCanceled("cancelled by the user")

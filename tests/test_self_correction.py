@@ -536,3 +536,34 @@ def test_the_page_may_call_the_ready_router_routes():
     page = '<script>fetch("/api/auth/me"); fetch("/api/auth/login", {method: "POST"});</script>'
     assert executor.check_frontend(page, main) is not None  # unknown without the router
     assert executor.check_frontend(page, main, auth) is None
+
+
+SCHEMA_FIRST = '''from backend.db import connect
+
+
+def init_db() -> None:
+    with connect() as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS patients ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
+'''
+
+SCHEMA_SECOND = SCHEMA_FIRST + '''        connection.execute(
+            "CREATE TABLE IF NOT EXISTS doctors ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
+'''
+
+
+def test_the_schema_is_written_one_table_per_answer(real_mode):
+    task = DapTaskPayload(
+        task_id="t", project_id="p", type="database", stage="schema",
+        title="Database: schema", description="Records: patients, doctors. This task covers all of them.",
+        requirement_text="A clinic.", target_files=["backend/database.py"],
+        dependency_files=[])
+    calls = real_mode(answer({"backend/database.py": SCHEMA_FIRST}),
+                      answer({"backend/database.py": SCHEMA_SECOND}))
+    result = executor.execute(task)
+    assert len(calls) == 2  # one answer per table
+    assert "CREATE TABLE IF NOT EXISTS patients" in result.files[0].content
+    assert "CREATE TABLE IF NOT EXISTS doctors" in result.files[0].content
+    assert "2 of 2 tables written" in result.summary
