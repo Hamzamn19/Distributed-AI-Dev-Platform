@@ -297,6 +297,21 @@ def call(name, *args):
         sys.exit(f"{name}({shown}) fails: {type(exc).__name__}: {exc}")
 
 
+RULE_NO = object()
+
+
+def attempt(name, *args):
+    """Like call(), but "a rule said no" is told apart from the None an answer returns."""
+    try:
+        return getattr(database, name)(*args)
+    except (ValueError, sqlite3.IntegrityError):  # a rule or a constraint said no: fine
+        return RULE_NO
+    except Exception as exc:
+        traceback.print_exc()
+        shown = ", ".join(repr(a) for a in args)
+        sys.exit(f"{name}({shown}) fails: {type(exc).__name__}: {exc}")
+
+
 def sample(parameter):
     """A plausible value for a parameter of an add_ function."""
     kind, name = str(parameter.annotation).lower(), parameter.name.lower()
@@ -325,7 +340,9 @@ for table in tables:
               if p.default is inspect.Parameter.empty
               and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     values = [sample(p) for p in needed]
-    record = call(f"add_{one}", *values)
+    record = attempt(f"add_{one}", *values)
+    if record is RULE_NO:
+        continue  # the sample values broke a rule of the requirement: not a bug
     if record is None:
         sys.exit(f"add_{one}(...) answered None without an error: it must answer the new "
                  "record (a rule that says no raises ValueError)")
@@ -827,7 +844,12 @@ def _hunks(body: str) -> list[tuple[str, str]]:
         closing = _REPLACE_END.search(new)
         if closing:
             new = new[:closing.start()]
-        hunks.append((part[:split.start()], new))
+        old = part[:split.start()]
+        if old.strip() == new.strip():
+            raise ValueError(
+                "a SEARCH part and its REPLACE lines are identical: that patch changes "
+                "nothing. Write the lines as they must be AFTER the fix.")
+        hunks.append((old, new))
     return hunks
 
 PATCH_FORMAT = (

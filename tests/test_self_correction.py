@@ -324,6 +324,16 @@ def test_a_patch_is_matched_by_lines_when_only_the_spaces_differ():
     assert "def b():" in content
 
 
+def test_a_patch_that_changes_nothing_is_refused():
+    previous = DapTaskOutput(summary="s", files=[GeneratedFile(
+        path="backend/main.py", content="def a():\n    return 1\n")])
+    text = ("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+            "def a():\n    return 1\n=======\ndef a():\n    return 1\n"
+            ">>>>>>> REPLACE\n=== END PATCH ===\n")
+    with pytest.raises(ValueError, match="changes nothing"):
+        executor._read_patches(text, previous)
+
+
 def test_a_file_answer_wins_over_a_broken_patch(real_mode):
     mixed = LLMResponse(
         text=("SUMMARY: rewritten\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
