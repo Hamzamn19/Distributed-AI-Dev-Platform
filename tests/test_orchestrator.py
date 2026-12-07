@@ -50,6 +50,9 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(integrator, "WORKSPACE_ROOT", tmp_path / "workspace")
     monkeypatch.setattr(integrator, "TEMPLATE_DIR", tmp_path / "no-template")
     monkeypatch.setattr(acceptance, "check", lambda pid, records=(): dict(STARTED))
+    # The gate is tested on its own; here the fake files are not an application.
+    monkeypatch.setattr(orchestrator.gate, "check",
+                        lambda pid, files: {"ok": True, "checks": [], "tests": None})
     yield
     engine.dispose()
 
@@ -412,3 +415,23 @@ def test_cancel_closes_a_run_the_master_lost_and_refuses_an_idle_project(db):
     client = TestClient(app)
     assert client.post(f"/api/v1/projects/{pid}/cancel").status_code == 409
     assert client.post("/api/v1/projects/nope/cancel").status_code == 404
+
+
+def test_two_tasks_never_edit_the_same_file_at_once(db):
+    agent("a1"), agent("a2")
+    created = repositories.create_project(ProjectCreate(
+        name="Shared", requirement_text="A small app with one shared file."))
+    first, second = str(uuid4()), str(uuid4())
+    repositories.create_tasks(created.id, [
+        TaskCreate(id=first, title="first", description="d", type=TaskType.DATABASE,
+                   target_files=["backend/shared.py"]),
+        TaskCreate(id=second, title="second", description="d", type=TaskType.BACKEND,
+                   target_files=["backend/shared.py"]),
+    ])
+    repositories.assign_task(first, "a1", "test")
+    repositories.assign_task(second, "a2", "test")
+    fake = FakeA2A(polls=2)
+    assert orchestrator.run_project(created.id, client=fake,
+                                    poll_interval=0) == ProjectStatus.COMPLETED
+    # The second task is sent only after the first one finished with the file.
+    assert fake.events.index(("done", "database")) < fake.events.index(("send", "backend"))

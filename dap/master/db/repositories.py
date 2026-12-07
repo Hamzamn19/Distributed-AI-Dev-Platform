@@ -54,6 +54,7 @@ def _project(record: ProjectModel) -> Project:
         requirement_text=record.requirement_text,
         status=record.status,
         style=record.style or "modern",
+        reflection=record.reflection,
         created_at=_utc(record.created_at),
         updated_at=_utc(record.updated_at),
     )
@@ -71,6 +72,10 @@ def _task(record: TaskModel) -> Task:
         assigned_agent_id=record.assigned_agent_id,
         assignment_reason=record.assignment_reason,
         attempt=record.attempt,
+        target_files=list(record.target_files or []),
+        acceptance=list(record.acceptance or []),
+        failure_kind=record.failure_kind,
+        lessons=list(record.lessons or []),
         created_at=_utc(record.created_at),
         updated_at=_utc(record.updated_at),
     )
@@ -202,6 +207,10 @@ def create_tasks(project_id: str, tasks: list[TaskCreate]) -> list[Task]:
                 assigned_agent_id=None,
                 assignment_reason=None,
                 attempt=0,
+                target_files=list(data.target_files),
+                acceptance=list(data.acceptance),
+                failure_kind=None,
+                lessons=[],
                 created_at=now + timedelta(microseconds=position),
                 updated_at=now + timedelta(microseconds=position),
             )
@@ -276,3 +285,41 @@ def increment_attempt(task_id: str) -> Task:
         record.updated_at = datetime.now(timezone.utc)
         session.flush()
         return _task(record)
+
+
+def set_task_failure_kind(task_id: str, kind: str | None) -> None:
+    """Store why the last attempt failed (worker, output, gate, dependency, cancelled)."""
+    with SessionLocal.begin() as session:
+        record = session.get(TaskModel, task_id)
+        if record is None:
+            raise ValueError(f"Task {task_id!r} does not exist")
+        record.failure_kind = kind
+        record.updated_at = datetime.now(timezone.utc)
+
+
+def add_task_lesson(task_id: str, lesson: str) -> Task:
+    """Append one short lesson from a failed attempt (the next attempt reads it)."""
+    lesson = " ".join(lesson.split())[:300]
+    with SessionLocal.begin() as session:
+        record = session.get(TaskModel, task_id)
+        if record is None:
+            raise ValueError(f"Task {task_id!r} does not exist")
+        lessons = list(record.lessons or [])
+        if lesson and lesson not in lessons:
+            lessons.append(lesson)
+        record.lessons = lessons[-5:]
+        record.updated_at = datetime.now(timezone.utc)
+        session.flush()
+        return _task(record)
+
+
+def set_project_reflection(project_id: str, reflection: dict) -> Project:
+    """Store the reflection brief of the planning round on the project."""
+    with SessionLocal.begin() as session:
+        record = session.get(ProjectModel, project_id)
+        if record is None:
+            raise ValueError(f"Project {project_id!r} does not exist")
+        record.reflection = reflection
+        record.updated_at = datetime.now(timezone.utc)
+        session.flush()
+        return _project(record)

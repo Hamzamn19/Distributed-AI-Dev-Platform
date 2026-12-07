@@ -48,16 +48,19 @@ Rules:
 """
 
 import logging
+import uuid
 
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import PlainTextResponse
 
 from dap.master import a2a_client
 from dap.master.config import get_settings
-from dap.master.core import decomposer, followup, integrator, orchestrator, preview, selector
+from dap.master.core import (context, decomposer, followup, integrator, orchestrator,
+                             preview, selector)
 from dap.master.db import repositories, results
-from dap.shared.enums import AgentStatus, ProjectStatus, TaskStatus
-from dap.shared.schemas import FollowupCreate, Project, ProjectCreate, Task, TaskResult
+from dap.shared.enums import AgentStatus, ProjectStatus, TaskStatus, TaskType
+from dap.shared.schemas import (FollowupCreate, Project, ProjectCreate, Task, TaskCreate,
+                               TaskResult)
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +104,14 @@ def decompose_project(project_id: str) -> list[Task]:
 
     repositories.set_project_status(project_id, ProjectStatus.DECOMPOSING)
     try:
-        task_creates = decomposer.decompose(project.requirement_text, project.style)
+        brief, task_creates = decomposer.decompose_with_brief(project.requirement_text,
+                                                              project.style)
     except RuntimeError as exc:
         logger.error("Decomposition of project %s failed: %s", project_id, exc)
         repositories.set_project_status(project_id, ProjectStatus.FAILED)
         raise HTTPException(status_code=502, detail=f"Decomposition failed: {exc}") from exc
 
+    repositories.set_project_reflection(project_id, brief)
     tasks = repositories.create_tasks(project_id, task_creates)
     repositories.set_project_status(project_id, ProjectStatus.IN_PROGRESS)
     return tasks
@@ -260,6 +265,85 @@ def project_queue(project_id: str) -> dict:
     _get_project_or_404(project_id)
     return {"queued": orchestrator.is_queued(project_id),
             "position": orchestrator.queue_position(project_id)}
+
+
+@router.get("/{project_id}/map")
+def project_map(project_id: str) -> dict:
+    """The compact map of the project's code (symbols and routes), for the UI."""
+    _get_project_or_404(project_id)
+    return {"map": context.repo_map(project_id)}
+
+
+@router.get("/{project_id}/metrics")
+def project_metrics(project_id: str) -> dict:
+    """Per-task instrumentation: attempts, tokens, time, failure kind, gate, tests."""
+    _get_project_or_404(project_id)
+    tasks = repositories.list_tasks(project_id)
+    latest: dict[str, TaskResult] = {}
+    for result in results.list_project_results(project_id):
+        latest[result.task_id] = result
+    rows = []
+    for task in tasks:
+        result = latest.get(task.id)
+        gate = result.gate if result else None
+        rows.append({
+            "task_id": task.id, "title": task.title, "type": task.type.value,
+            "status": task.status.value, "attempt": task.attempt,
+            "agent_id": task.assigned_agent_id, "failure_kind": task.failure_kind,
+            "lessons": task.lessons,
+            "tokens_used": result.tokens_used if result else 0,
+            "duration_ms": result.duration_ms if result else 0,
+            "success": result.success if result else None,
+            "gate": gate, "tests": (gate or {}).get("tests"),
+        })
+    return {
+        "tasks": rows,
+        "totals": {
+            "tasks": len(tasks),
+            "completed": sum(t.status == TaskStatus.COMPLETED for t in tasks),
+            "failed": sum(t.status == TaskStatus.FAILED for t in tasks),
+            "attempts": sum(t.attempt for t in tasks),
+            "tokens": sum(row["tokens_used"] for row in rows),
+            "agent_time_ms": sum(row["duration_ms"] for row in rows),
+        },
+    }
+
+
+@router.post("/{project_id}/escalate", response_model=Project, status_code=202)
+def escalate_project(project_id: str) -> Project:
+    """The next step of the ladder after failed cards: one revision task with their errors.
+
+    It reads the latest error of every failed task, creates a revision card over the
+    finished tasks and starts the run. The human presses it (the UI shows the
+    failures first); nothing loops by itself.
+    """
+    project = _get_project_or_404(project_id)
+    if orchestrator.is_running(project_id):
+        raise HTTPException(status_code=409, detail="This project is running; wait for it to finish")
+    tasks = repositories.list_tasks(project_id)
+    failed = [task for task in tasks if task.status == TaskStatus.FAILED]
+    if not failed:
+        raise HTTPException(status_code=409, detail="Nothing to escalate: no failed task")
+    problems = []
+    for task in failed:
+        last = [r for r in results.list_task_results(task.id) if not r.success]
+        if last:
+            problems.append(f"{task.title}: {(last[-1].error or last[-1].summary)[:200]}")
+        else:
+            problems.append(f"{task.title}: failed")
+    instruction = ("The run failed. Repair the application and keep every part that works. "
+                   "Problems: " + " | ".join(problems))[:2000]
+    finished = [task.id for task in tasks if task.status == TaskStatus.COMPLETED]
+    repositories.create_tasks(project_id, [TaskCreate(
+        id=str(uuid.uuid4()), title="Escalation: repair the failed steps",
+        description=f"Follow-up request from the escalation of a failed run: {instruction}",
+        type=TaskType.REVISION, depends_on=finished,
+        target_files=followup.revision_files(project_id),
+    )])
+    results.record_event("escalated", instruction, project_id=project_id)
+    if not orchestrator.start_run(project_id):
+        raise HTTPException(status_code=409, detail="This project is already running")
+    return project
 
 
 @router.post("/{project_id}/cancel", response_model=Project)

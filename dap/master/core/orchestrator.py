@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 
 from dap.master import a2a_client
 from dap.master.config import get_settings
-from dap.master.core import acceptance, followup, integrator, selector
+from dap.master.core import acceptance, context, followup, gate, integrator, selector
 from dap.master.db import repositories, results
 from dap.shared.enums import (
     A2A_TO_TASK_STATUS,
@@ -248,6 +248,8 @@ class _Run:
     sent: dict[str, _Sent] = field(default_factory=dict)
     files: dict[str, list[GeneratedFile]] = field(default_factory=dict)
     status: dict[str, TaskStatus] = field(default_factory=dict)
+    # One task at a time per file: path -> task id (no two agents edit one file).
+    locks: dict[str, str] = field(default_factory=dict)
 
 
 def run_project(project_id: str, *, client=a2a_client, poll_interval: float | None = None,
@@ -341,6 +343,25 @@ def _relax_for_parallel(tasks: list[Task]) -> list[Task]:
     return relaxed
 
 
+def _targets(task: Task) -> list[str]:
+    """The files a task writes: its card's list, or the fixed file of its type."""
+    return task.target_files or integrator.TEMPLATE_FILES.get(task.type, [])
+
+
+def _files_free(run: _Run, task: Task) -> bool:
+    return all(path not in run.locks for path in _targets(task))
+
+
+def _lock_files(run: _Run, task: Task) -> None:
+    for path in _targets(task):
+        run.locks[path] = task.id
+
+
+def _unlock_files(run: _Run, task: Task) -> None:
+    for path in [path for path, owner in run.locks.items() if owner == task.id]:
+        del run.locks[path]
+
+
 def _send_ready_tasks(run: _Run) -> None:
     for task_id, task in list(run.waiting.items()):
         deps = [run.status.get(dep) for dep in task.depends_on]
@@ -348,6 +369,8 @@ def _send_ready_tasks(run: _Run) -> None:
             del run.waiting[task_id]
             _fail(run, task, task.assigned_agent_id, "dependency failed")
         elif all(s == TaskStatus.COMPLETED for s in deps):
+            if not _files_free(run, task):
+                continue  # another task edits one of its files: wait for it
             del run.waiting[task_id]
             _send(run, task)
 
@@ -391,15 +414,20 @@ def _send(run: _Run, task: Task) -> None:
         task = repositories.assign_task(task.id, agent.agent_id, f"reassigned at run: {reason}")
         logger.info("Task %s reassigned to %s", task.title, agent.agent_id)
 
+    previous_errors = [r.error for r in results.list_task_results(task.id)
+                       if not r.success and r.error][-3:]
     payload = DapTaskPayload(
         task_id=task.id, project_id=run.project_id, type=task.type, title=task.title,
         description=task.description, requirement_text=run.requirement_text,
         # A revision task rewrites the application files that exist right now (Sprint 4);
-        # a normal task fills the fixed file of its type (contract section 12).
-        target_files=followup.revision_files(run.project_id)
-        if task.type == TaskType.REVISION else integrator.TEMPLATE_FILES.get(task.type, []),
+        # a card names its own files; an older task falls back to its type's file.
+        target_files=(task.target_files or followup.revision_files(run.project_id))
+        if task.type == TaskType.REVISION else _targets(task),
         dependency_files=_dependency_files(run, task),
+        repo_map=context.repo_map(run.project_id),
+        previous_errors=previous_errors,
     )
+    _lock_files(run, task)
     repositories.increment_attempt(task.id)
     try:
         remote = run.client.send_task(agent.a2a_url, payload, run.token)
@@ -450,13 +478,21 @@ def _error_text(remote: A2ATask) -> str:
 
 
 def _complete(run: _Run, task: Task, sent: _Sent, remote: A2ATask) -> None:
+    _unlock_files(run, task)
     data = first_data(remote.artifacts[0].parts) if remote.artifacts else None
     try:
         output = DapTaskOutput.model_validate(data)
+        report = gate.check(run.project_id, output.files)
+        if not report["ok"]:
+            problems = "; ".join(f"{item['name']}: {item['detail']}"
+                                 for item in report["checks"] if not item["ok"])
+            _fail(run, task, sent.agent.agent_id, f"gate: {problems}", sent, gate=report)
+            return
         result = TaskResult(
             task_id=task.id, agent_id=sent.agent.agent_id, success=True, summary=output.summary,
             files=output.files, duration_ms=max(output.duration_ms, 0),
             tokens_used=max(output.prompt_tokens + output.completion_tokens, 0),
+            gate=report,
         )
         integrator.commit_task(run.project_id, task, sent.agent.agent_id, output.files,
                                agent=sent.agent)
@@ -464,13 +500,31 @@ def _complete(run: _Run, task: Task, sent: _Sent, remote: A2ATask) -> None:
     except Exception as exc:  # bad output, unsafe path, disk problem
         _fail(run, task, sent.agent.agent_id, f"result could not be stored: {exc}", sent)
         return
+    repositories.set_task_failure_kind(task.id, None)
     run.files[task.id] = output.files
     run.status[task.id] = TaskStatus.COMPLETED
     logger.info("Completed %s by %s", task.title, sent.agent.agent_id)
 
 
+def _failure_kind(error: str, sent: _Sent | None) -> str:
+    """One short word for the reason, stored on the task and shown in the UI."""
+    if error == CANCELLED:
+        return "cancelled"
+    if error.startswith("dependency"):
+        return "dependency"
+    if error.startswith("no online agent"):
+        return "no_agent"
+    if error.startswith("gate:"):
+        return "gate"
+    if error.startswith("result could not be stored"):
+        return "output"
+    if sent is not None or error.startswith(("could not send", "timeout", "worker unreachable")):
+        return "worker"
+    return "output"
+
+
 def _fail(run: _Run, task: Task, agent_id: str | None, error: str,
-          sent: _Sent | None = None) -> None:
+          sent: _Sent | None = None, gate: dict | None = None) -> None:
     """Mark the task failed; the reason is stored as a failed result when final.
 
     A worker-level failure is retried in the run on a different agent (Sprint 4),
@@ -478,8 +532,13 @@ def _fail(run: _Run, task: Task, agent_id: str | None, error: str,
     goes back into the waiting queue with the new agent, the stored failure is
     only an event (the final result of this run is stored when the last try also
     fails), and the tasks that depend on it wait (their dependency is not finally
-    failed yet).
+    failed yet). A final failure records its kind and a lesson, and the ladder's
+    next step is an escalation to a revision task.
     """
+    _unlock_files(run, task)
+    kind = _failure_kind(error, sent)
+    repositories.set_task_failure_kind(task.id, kind)
+    repositories.add_task_lesson(task.id, error)
     run.status[task.id] = TaskStatus.FAILED
     if _retry_on_other_agent(run, task, agent_id, error, sent):
         repositories.set_task_status(task.id, TaskStatus.FAILED)
@@ -494,10 +553,14 @@ def _fail(run: _Run, task: Task, agent_id: str | None, error: str,
         results.store_task_result(TaskResult(
             task_id=task.id, agent_id=agent_id, success=False, summary=task.title,
             error=error, duration_ms=elapsed, tokens_used=0,
+            failure_kind=kind, gate=gate,
         ), run_id=run.run_id)  # also sets the task to failed
     else:
         repositories.set_task_status(task.id, TaskStatus.FAILED)
         results.record_event("task_failed", error, task_id=task.id)
+    results.record_event("task_escalated",
+                         f"{kind}: no more attempts; ask for a revision to repair it",
+                         task_id=task.id)
     logger.warning("Task %s failed: %s", task.title, error)
 
 

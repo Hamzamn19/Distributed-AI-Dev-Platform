@@ -69,6 +69,8 @@ class ProjectModel(Base):
     status: Mapped[ProjectStatus] = mapped_column(enum_column(ProjectStatus, "project_status"))
     # The visual style of the application (style.css themes; default modern).
     style: Mapped[str] = mapped_column(String, default="modern", server_default="modern")
+    # The reflection brief: goal, records, rules, actions, assumptions (JSON).
+    reflection: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -87,6 +89,11 @@ class TaskModel(Base):
     assigned_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.agent_id"))
     assignment_reason: Mapped[str | None] = mapped_column(Text)
     attempt: Mapped[int] = mapped_column(Integer)
+    # File-scoped cards (Sprint 5): what it writes, how it is accepted, why it failed.
+    target_files: Mapped[list[str]] = mapped_column(JSON, default=list)
+    acceptance: Mapped[list[str]] = mapped_column(JSON, default=list)
+    failure_kind: Mapped[str | None] = mapped_column(String, nullable=True)
+    lessons: Mapped[list[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     remote_task_id: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -127,6 +134,8 @@ class TaskResultModel(Base):
     error: Mapped[str | None] = mapped_column(Text)
     duration_ms: Mapped[int] = mapped_column(Integer)
     tokens_used: Mapped[int] = mapped_column(Integer)
+    failure_kind: Mapped[str | None] = mapped_column(String, nullable=True)
+    gate: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

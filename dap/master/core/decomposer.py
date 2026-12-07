@@ -29,6 +29,7 @@ import logging
 import re
 import uuid
 
+from dap.master.core import plan
 from dap.shared.enums import SPRINT1_TASK_TYPES, TaskType
 from dap.shared.llm_client import chat
 from dap.shared.schemas import TaskCreate
@@ -177,20 +178,36 @@ def _to_task_creates(data: object, style: str = "modern") -> list[TaskCreate]:
     return tasks
 
 
-def decompose(requirement_text: str, style: str = "modern") -> list[TaskCreate]:
-    """Break a requirement into four tasks: database, backend, frontend, testing.
+def _merge_records(brief: dict, data: object) -> dict:
+    """The brief with the records of the tasks answer when the reflection gave none."""
+    if brief.get("records") or not isinstance(data, dict):
+        return brief
+    records = [{"name": str(name).strip(), "fields": []}
+               for name in data.get("records") or [] if str(name).strip()]
+    return {**brief, "records": records}
+
+
+def decompose_with_brief(requirement_text: str,
+                         style: str = "modern") -> tuple[dict, list[TaskCreate]]:
+    """Plan a requirement: the reflection brief and the file-scoped cards.
 
     style names the visual style of the application (a style.css theme); it rides
-    on the frontend task's description.
+    on the frontend area description.
     """
+    brief = plan.reflect(requirement_text)  # RuntimeError when the model is down
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Requirement:\n{requirement_text.strip()}"},
+        {"role": "user", "content": (
+            f"Requirement:\n{requirement_text.strip()}"
+            + (f"\n\nBrief of the requirement (use its names):\n{plan.brief_text(brief)}"
+               if plan.brief_text(brief) else ""))},
     ]
     for attempt in range(1, ATTEMPTS + 1):
         answer = chat(messages, json_mode=True)  # RuntimeError when the model is down
         try:
-            return _to_task_creates(_extract_json(answer.text), style)
+            data = _extract_json(answer.text)
+            full_brief = _merge_records(brief, data)
+            return full_brief, plan.expand(_to_task_creates(data, style), full_brief)
         except (ValueError, json.JSONDecodeError) as exc:
             logger.warning("Decomposition attempt %d/%d unusable: %s", attempt, ATTEMPTS, exc)
             messages.append({"role": "assistant", "content": answer.text})
@@ -199,5 +216,10 @@ def decompose(requirement_text: str, style: str = "modern") -> list[TaskCreate]:
                 "content": f"Your answer was invalid ({exc}). "
                            "Answer again with JSON only, following the shape exactly.",
             })
-    logger.warning("Using the fixed fallback template (%d tasks)", len(FALLBACK_TASKS))
-    return _to_task_creates({"tasks": FALLBACK_TASKS}, style)
+    logger.warning("Using the fixed fallback template (%d areas)", len(FALLBACK_TASKS))
+    return brief, plan.expand(_to_task_creates({"tasks": FALLBACK_TASKS}, style), brief)
+
+
+def decompose(requirement_text: str, style: str = "modern") -> list[TaskCreate]:
+    """The cards of a requirement (see decompose_with_brief)."""
+    return decompose_with_brief(requirement_text, style)[1]

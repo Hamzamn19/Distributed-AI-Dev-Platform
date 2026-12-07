@@ -164,6 +164,11 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
             parts.append(f"Template of {path} (fill it in):\n{template}")
     for file in payload.dependency_files:
         parts.append(f"Already written by another agent, {file.path}:\n{file.content}")
+    if payload.repo_map:
+        parts.append(f"Map of the project so far (the names you may call):\n{payload.repo_map}")
+    if payload.previous_errors:
+        parts.append("Earlier attempts of this task failed with (do not repeat them):\n"
+                     + "\n".join(f"- {error}" for error in payload.previous_errors))
     if testing_group:
         parts.append(f"Group of tests to write now: {testing_group}.")
         if current_tests:

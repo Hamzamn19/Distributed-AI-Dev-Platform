@@ -807,9 +807,18 @@ def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
                              f"{', '.join(sorted(files))}")
         content = files[path]
         for old, new in _hunks(block["body"]):
-            if old in content:
+            if old.count("\n") > 10:
+                raise ValueError(
+                    "the SEARCH part is too long: copy at most 10 lines, the ones that "
+                    "really change, not the whole file")
+            found = content.count(old)
+            if found == 1:
                 content = content.replace(old, new, 1)
-            elif old.rstrip("\n") and old.rstrip("\n") in content:
+            elif found > 1:
+                raise ValueError(
+                    f"the SEARCH lines are found {found} times in {path}: include a few "
+                    "more lines around them so they match exactly once")
+            elif old.rstrip("\n") and content.count(old.rstrip("\n")) == 1:
                 # Only the last line break differs (often at the end of a file).
                 content = content.replace(old.rstrip("\n"), new.rstrip("\n"), 1)
             else:
@@ -864,7 +873,9 @@ def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
     corrected, and the next group starts from the file written so far.
     """
     groups = prompts.TESTING_GROUPS
-    current = ""
+    # A later testing card starts from the tests an earlier card wrote.
+    current = next((file.content for file in payload.dependency_files
+                    if file.path == "tests/test_app.py"), "")
     prompt_tokens = completion_tokens = duration_ms = 0
     written: list[int] = []
     failed: list[int] = []

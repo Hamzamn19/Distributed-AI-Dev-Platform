@@ -9,6 +9,7 @@ import type {
   HealthResponse,
   Project,
   ProjectCreate,
+  ProjectMetrics,
   Task,
   TaskResult,
 } from "./types";
@@ -125,6 +126,21 @@ export function requestFollowup(id: string, instruction: string): Promise<Projec
 // The project's place in the run queue (Sprint 4); polled for the queued banner.
 export function getQueue(id: string): Promise<{ queued: boolean; position: number | null }> {
   return request(`/projects/${id}/queue`);
+}
+
+// Per-task instrumentation: attempts, tokens, time, failure kind, gate and tests.
+export function getMetrics(id: string): Promise<ProjectMetrics> {
+  return request<ProjectMetrics>(`/projects/${id}/metrics`);
+}
+
+// The compact map of the project's code (symbols and routes).
+export function getMap(id: string): Promise<{ map: string }> {
+  return request(`/projects/${id}/map`);
+}
+
+// The ladder after a failed run: one revision task with the errors, then a run.
+export function escalateProject(id: string): Promise<Project> {
+  return request<Project>(`/projects/${id}/escalate`, { method: "POST" });
 }
 
 // The model's writing progress of the running tasks (Sprint 4): the live view.

@@ -55,6 +55,8 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(integrator, "WORKSPACE_ROOT", tmp_path / "workspace")
     monkeypatch.setattr(integrator, "TEMPLATE_DIR", tmp_path / "no-template")
     monkeypatch.setattr(acceptance, "check", lambda pid, records=(): dict(STARTED))
+    monkeypatch.setattr(orchestrator.gate, "check",
+                        lambda pid, files: {"ok": True, "checks": [], "tests": None})
     yield
     engine.dispose()
 

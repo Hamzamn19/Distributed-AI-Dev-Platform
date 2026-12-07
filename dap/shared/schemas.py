@@ -92,6 +92,8 @@ class Project(ContractModel):
     requirement_text: str
     status: ProjectStatus
     style: str = "modern"
+    # The brief of the reflection round (goal, records, rules, actions, assumptions).
+    reflection: dict[str, Any] | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -117,6 +119,10 @@ class TaskCreate(ContractModel):
     description: str
     type: TaskType
     depends_on: list[str] = Field(default_factory=list)
+    # The files this card writes and the commands that prove it (shown in the UI,
+    # run by the master's gate).
+    target_files: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
 
 
 class Task(ContractModel):
@@ -130,6 +136,11 @@ class Task(ContractModel):
     assigned_agent_id: str | None = None
     assignment_reason: str | None = None
     attempt: int = 0
+    # File-scoped cards: what this task writes, how it is accepted, why it failed.
+    target_files: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    failure_kind: str | None = None
+    lessons: list[str] = Field(default_factory=list)
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -153,6 +164,10 @@ class TaskResult(ContractModel):
     error: str | None = None
     duration_ms: int
     tokens_used: int
+    # Why the master refused it (worker, output, gate, dependency, cancelled) and
+    # the deterministic gate report that ran before the commit.
+    failure_kind: str | None = None
+    gate: dict[str, Any] | None = None
 
 
 # ------------------------------------------------------------------ other
@@ -187,6 +202,10 @@ class DapTaskPayload(ContractModel):
     target_files: list[str]
     # Files of the tasks this one depends on, already completed.
     dependency_files: list[GeneratedFile] = Field(default_factory=list)
+    # The compact map of the project (symbols and routes), for the context.
+    repo_map: str = ""
+    # The errors of the earlier attempts of this card, so the model does not repeat them.
+    previous_errors: list[str] = Field(default_factory=list)
 
 
 class DapTaskOutput(ContractModel):

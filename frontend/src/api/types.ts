@@ -63,8 +63,23 @@ export interface Project {
   requirement_text: string;
   status: ProjectStatus;
   style?: string; // the visual style of the generated app (style.css theme)
+  reflection: Reflection | null; // the brief of the planning round
   created_at: string;
   updated_at: string;
+}
+
+// The brief the master writes before it plans: what the requirement is about.
+export interface ReflectionRecord {
+  name: string;
+  fields: string[];
+}
+
+export interface Reflection {
+  goal: string;
+  records: ReflectionRecord[];
+  rules: string[];
+  actions: string[];
+  assumptions: string[];
 }
 
 export interface Task {
@@ -78,6 +93,10 @@ export interface Task {
   assigned_agent_id: string | null;
   assignment_reason: string | null;
   attempt: number;
+  target_files: string[];
+  acceptance: string[];
+  failure_kind: string | null;
+  lessons: string[];
   created_at: string;
   updated_at: string;
 }
@@ -97,6 +116,58 @@ export interface TaskResult {
   error: string | null;
   duration_ms: number;
   tokens_used: number;
+  failure_kind: string | null;
+  gate: GateReport | null;
+}
+
+// The deterministic gate the master runs before it commits a task.
+export interface GateCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface GateTests {
+  ran: boolean;
+  ok: boolean;
+  passed: number;
+  failed: number;
+  summary: string;
+}
+
+export interface GateReport {
+  ok: boolean;
+  checks: GateCheck[];
+  tests: GateTests | null;
+}
+
+// Per-task instrumentation (GET /projects/{id}/metrics).
+export interface TaskMetrics {
+  task_id: string;
+  title: string;
+  type: TaskType;
+  status: TaskStatus;
+  attempt: number;
+  agent_id: string | null;
+  failure_kind: string | null;
+  lessons: string[];
+  tokens_used: number;
+  duration_ms: number;
+  success: boolean | null;
+  gate: GateReport | null;
+  tests: GateTests | null;
+}
+
+export interface ProjectMetrics {
+  tasks: TaskMetrics[];
+  totals: {
+    tasks: number;
+    completed: number;
+    failed: number;
+    attempts: number;
+    tokens: number;
+    agent_time_ms: number;
+  };
 }
 
 // The part of a worker's A2A agent card the UI uses (camelCase: A2A wire format).

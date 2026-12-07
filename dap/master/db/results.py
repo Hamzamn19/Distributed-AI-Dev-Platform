@@ -30,6 +30,7 @@ def _payload(record: TaskResultModel) -> TaskResult:
         task_id=record.task_id, agent_id=record.agent_id, success=record.success,
         summary=record.summary, files=record.files, error=record.error,
         duration_ms=record.duration_ms, tokens_used=record.tokens_used,
+        failure_kind=record.failure_kind, gate=record.gate,
     )
 
 
