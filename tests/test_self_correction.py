@@ -300,6 +300,31 @@ def test_a_patch_that_does_not_match_asks_for_the_whole_file(real_mode):
     assert "whole corrected file" in calls[2][-1]["content"]
 
 
+def test_a_patch_is_matched_by_lines_when_only_the_spaces_differ():
+    from dap.shared.schemas import DapTaskOutput, GeneratedFile
+
+    previous = DapTaskOutput(summary="s", files=[GeneratedFile(
+        path="backend/main.py",
+        content="def a():\n    return 1   \n    x = 2\ndef b():\n    return 2\n")])
+    text = ("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+            "def a():\n    return 1\n    x = 2\n=======\ndef a():\n    return 3\n    x = 2\n"
+            ">>>>>>> REPLACE\n=== END PATCH ===\n")
+    result = executor._read_patches(text, previous)
+    content = result.files[0].content
+    assert "return 3" in content
+    assert "def b():" in content
+
+
+def test_a_file_answer_wins_over_a_broken_patch(real_mode):
+    mixed = LLMResponse(
+        text=("SUMMARY: rewritten\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+              "not in the file\n=======\nother\n>>>>>>> REPLACE\n=== END PATCH ===\n"
+              f"=== FILE: backend/main.py ===\n{GOOD_MAIN}=== END FILE ===\n"),
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    real_mode(answer({"backend/main.py": BROKEN_MAIN}), mixed)
+    assert executor.execute(payload()).summary.startswith("rewritten")
+
+
 def test_backend_without_the_routes_of_a_table_is_sent_back():
     # Pre-test of 17 November: database.py had borrowed_books, main.py left it out.
     database = GOOD_DATABASE + "\n\ndef list_loans(search=None):\n    return []\n"

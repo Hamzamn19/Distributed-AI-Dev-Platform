@@ -792,6 +792,42 @@ def _salvage_answer(text: str) -> DapTaskOutput | None:
                                 for path, content in files.items()])
 
 
+def _apply_hunk(content: str, old: str, new: str, path: str) -> str:
+    """The content with one SEARCH part replaced; a near-miss is matched by lines.
+
+    The exact text wins. Then the same text without the last line break, then the
+    same lines with different trailing spaces (models often add or drop them).
+    """
+    found = content.count(old)
+    if found == 1:
+        return content.replace(old, new, 1)
+    if found > 1:
+        raise ValueError(
+            f"the SEARCH lines are found {found} times in {path}: include a few "
+            "more lines around them so they match exactly once")
+    if old.rstrip("\n") and content.count(old.rstrip("\n")) == 1:
+        # Only the last line break differs (often at the end of a file).
+        return content.replace(old.rstrip("\n"), new.rstrip("\n"), 1)
+    old_lines = old.splitlines()
+    content_lines = content.splitlines(keepends=True)
+    if old_lines:
+        wanted = [line.rstrip() for line in old_lines]
+        hits = [index for index in range(len(content_lines) - len(wanted) + 1)
+                if all(content_lines[index + offset].rstrip() == wanted[offset]
+                       for offset in range(len(wanted)))]
+        if len(hits) == 1:
+            index = hits[0]
+            tail = content_lines[index + len(wanted) - 1]
+            replacement = new
+            if tail.endswith(("\n", "\r")) and not replacement.endswith("\n"):
+                replacement += "\n"
+            return ("".join(content_lines[:index]) + replacement
+                    + "".join(content_lines[index + len(wanted):]))
+    raise ValueError(
+        f"the SEARCH lines were not found in {path}: copy them exactly from "
+        "the file you wrote (same spaces and line breaks)")
+
+
 def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
     """The previous files with the answer's PATCH blocks applied; None when there are none.
 
@@ -810,20 +846,7 @@ def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
                              f"{', '.join(sorted(files))}")
         content = files[path]
         for old, new in _hunks(block["body"]):
-            found = content.count(old)
-            if found == 1:
-                content = content.replace(old, new, 1)
-            elif found > 1:
-                raise ValueError(
-                    f"the SEARCH lines are found {found} times in {path}: include a few "
-                    "more lines around them so they match exactly once")
-            elif old.rstrip("\n") and content.count(old.rstrip("\n")) == 1:
-                # Only the last line break differs (often at the end of a file).
-                content = content.replace(old.rstrip("\n"), new.rstrip("\n"), 1)
-            else:
-                raise ValueError(
-                    f"the SEARCH lines were not found in {path}: copy them exactly from "
-                    "the file you wrote (same spaces and line breaks)")
+            content = _apply_hunk(content, old, new, path)
         files[path] = content
         changed.append(path)
     summary = _SUMMARY.search(text)
@@ -945,7 +968,9 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             base = last_output
             if round_number and base is None and last_text:
                 base = _salvage_answer(last_text)
-            output = _read_patches(answer.text, base) if round_number and base else None
+            # A full FILE answer wins over a patch: the model chose to rewrite.
+            if round_number and base and not _FILE_BLOCK.search(answer.text):
+                output = _read_patches(answer.text, base)
             if output is None:
                 output = _read_answer(answer.text, payload)
             check_output(payload, output)
