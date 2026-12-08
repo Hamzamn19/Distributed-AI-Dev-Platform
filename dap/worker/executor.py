@@ -202,9 +202,10 @@ HINTS: list[tuple[str, str]] = [
      'sql = "SELECT * FROM <table>" (no ORDER BY in it), add " WHERE ..." only when '
      'there is a search, and add " ORDER BY ..." once, at the very end. Simpler: a list '
      'of one table is just return search_rows("<table>", ["<text column>", ...], search).'),
-    ("no such function: REGEXP",
-     "SQLite has no REGEXP. Keep CHECK constraints simple (IN (...), >= 0, length(...)) "
-     "and check formats such as digits or e-mail in the Python function: "
+    ("no such function",
+     "SQL runs inside SQLite, not Python: SQLite has no REGEXP and no Python functions "
+     "such as str() or int(). Keep CHECK constraints simple (IN (...), >= 0, "
+     "length(...)) and check formats such as digits or e-mail in the Python function: "
      "raise ValueError(\"short message\") when the value is wrong."),
     ("CHECK constraint failed",
      "A row breaks a CHECK of its table: fix the sample data or the CHECK. In LIKE the "
@@ -341,19 +342,28 @@ def call(name, *args):
         sys.exit(f"{name}({shown}) fails: {type(exc).__name__}: {exc}")
 
 
-def sample(parameter):
-    """A plausible value for a parameter of an add_ function."""
+def sample(parameter, second=False):
+    """A plausible value for a parameter of an add_ function.
+
+    second: another set, for an add_ whose own rules refuse the first one (a number
+    of exactly 9 digits, a grade from 0 to 100, a date that is not in the future).
+    """
     kind, name = str(parameter.annotation).lower(), parameter.name.lower()
+    numbered = any(word in name for word in ("number", "phone", "code", "_no"))
     if "bool" in kind or name.startswith(("is_", "has_")) or name in ("done", "active"):
         return True
     if "int" in kind or name.endswith("_id"):
+        if second and not name.endswith("_id"):
+            return 123456789 if numbered else 50
         return 1
     if "float" in kind:
-        return 1.0
+        return 50.0 if second else 1.0
     if "date" in name:
-        return "2030-01-01"
+        return "2020-01-01" if second else "2030-01-01"
     if "email" in name:
         return "check@example.com"
+    if second and numbered:
+        return "123456789"
     return "Check value"
 
 
@@ -369,8 +379,24 @@ for table in tables:
     needed = [p for p in inspect.signature(add).parameters.values()
               if p.default is inspect.Parameter.empty
               and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-    values = [sample(p) for p in needed]
-    record = call(add_, *values)
+    record = refused = None
+    for second in (False, True):
+        values = [sample(p, second) for p in needed]
+        try:
+            record, refused = add(*values), None
+            break
+        except (ValueError, sqlite3.IntegrityError) as exc:  # its own rule said no
+            refused = exc
+        except Exception as exc:
+            traceback.print_exc()
+            shown = ", ".join(repr(a) for a in values)
+            sys.exit(f"{add_}({shown}) fails: {type(exc).__name__}: {exc}")
+    if refused is not None:
+        # Its rules refuse both sets of made-up values: that is a rule at work, not a
+        # bug (test of 8 December: "exactly 9 digits" was reported as "answered None
+        # without an error"). The round trip of this table cannot be tried then.
+        print(f"{add_} refused the sample values ({refused}); round trip not checked")
+        continue
     if record is None:
         sys.exit(f"{add_}(...) answered None without an error: it must answer the new "
                  "record (a rule that says no raises ValueError)")

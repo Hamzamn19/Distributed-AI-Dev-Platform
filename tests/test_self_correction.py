@@ -696,6 +696,62 @@ def test_search_rows_builds_the_sql_in_the_right_order(tmp_path, monkeypatch):
     assert db.search_rows("students", columns, "zzqxjv77") == []
 
 
+STUDENTS_DATABASE = '''from backend.db import connect, execute, fetch_all, fetch_one, search_rows
+
+
+def init_db() -> None:
+    execute("CREATE TABLE IF NOT EXISTS students (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "student_number INTEGER NOT NULL UNIQUE, full_name TEXT NOT NULL, "
+            "grade INTEGER NOT NULL)")
+
+
+def list_students(search: str | None = None) -> list[dict]:
+    return search_rows("students", ["full_name"], search)
+
+
+def get_student(student_id: int) -> dict | None:
+    return fetch_one("SELECT * FROM students WHERE id = ?", (student_id,))
+
+
+def add_student(student_number: int, full_name: str, grade: int) -> dict:
+    if len(str(student_number)) != 9:
+        raise ValueError("Student number must be exactly 9 digits")
+    if not 0 <= grade <= 100:
+        raise ValueError("Grade must be from 0 to 100")
+    return get_student(execute(
+        "INSERT INTO students (student_number, full_name, grade) VALUES (?, ?, ?)",
+        (student_number, full_name, grade)))
+
+
+def update_student(student_id: int, full_name: str) -> dict | None:
+    execute("UPDATE students SET full_name = ? WHERE id = ?", (full_name, student_id))
+    return get_student(student_id)
+
+
+def delete_student(student_id: int) -> bool:
+    return execute("DELETE FROM students WHERE id = ?", (student_id,)) > 0
+'''
+
+
+def test_an_add_whose_rules_refuse_the_first_samples_gets_realistic_ones():
+    # Third run of 8 December: add_student rightly refused student_number=1 and the
+    # check reported "answered None without an error", which no answer could fix.
+    assert executor.verify(database_task(), output(backend__database_py=STUDENTS_DATABASE)) is None
+    always_refuses = STUDENTS_DATABASE.replace(
+        '    if len(str(student_number)) != 9:', '    if True:')
+    assert executor.verify(database_task(), output(backend__database_py=always_refuses)) is None
+    returns_none = STUDENTS_DATABASE.replace("    return get_student(execute(", "    execute(")
+    returns_none = returns_none.replace("(student_number, full_name, grade)))",
+                                        "(student_number, full_name, grade))")
+    problem = executor.verify(database_task(), output(backend__database_py=returns_none))
+    assert "add_student(...) answered None without an error" in problem
+
+
+def test_python_functions_inside_sql_get_their_likely_cause():
+    assert "no Python functions such as str()" in executor.hint(
+        "sqlite3.OperationalError: no such function: str")
+
+
 def test_a_task_sent_again_starts_with_more_variety(real_mode):
     real_mode(answer({"backend/main.py": GOOD_MAIN}))
     executor.execute(payload().model_copy(update={"previous_errors": ["still wrong"]}))
