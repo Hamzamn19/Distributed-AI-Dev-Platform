@@ -794,6 +794,23 @@ def test_a_comma_inside_a_long_sql_string_gets_its_likely_cause():
     assert "without commas" in executor.hint("sqlite3.OperationalError: incomplete input")
 
 
+def test_the_mount_line_written_as_a_decorator_is_repaired(real_mode):
+    # Trial 3 of 8 December: "@app.mount(...)" as the last line, a syntax error.
+    assert "\napp.mount(" in GOOD_MAIN
+    decorated = GOOD_MAIN.replace("\napp.mount(", "\n@app.mount(")
+    calls = real_mode(answer({"backend/main.py": decorated}))
+    result = executor.execute(payload())
+    assert len(calls) == 1
+    assert "@app.mount(" not in result.files[0].content
+    assert "\napp.mount(" in result.files[0].content
+
+
+def test_a_database_function_called_without_its_module_gets_its_likely_cause():
+    problem = "GET /api/stats fails: NameError: name 'list_items' is not defined"
+    assert "call it as database.list_items(...)" in executor.name_hint(problem, payload())
+    assert executor.name_hint("NameError: name 'nothing_here' is not defined", payload()) == ""
+
+
 def test_python_functions_inside_sql_get_their_likely_cause():
     assert "no Python functions such as str()" in executor.hint(
         "sqlite3.OperationalError: no such function: str")

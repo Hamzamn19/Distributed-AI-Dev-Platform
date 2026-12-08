@@ -99,6 +99,23 @@ def clean_content(text: str) -> str:
     return match.group(1) if match else text
 
 
+# Mistakes that are always the same text and have one right form: repaired here
+# instead of costing a correction round each.
+_MOUNT_AS_DECORATOR = re.compile(r"^@(app\.mount\()", re.MULTILINE)
+
+
+def repair_known_mistakes(output: DapTaskOutput) -> None:
+    """Fix mechanical mistakes in place.
+
+    Trial 3 of 8 December: the template's last line app.mount(...) came back as
+    @app.mount(...), like the routes above it, a syntax error that two corrections
+    did not see.
+    """
+    for file in output.files:
+        if file.path == "backend/main.py":
+            file.content = _MOUNT_AS_DECORATOR.sub(r"\1", file.content)
+
+
 def check_output(payload: DapTaskPayload, output: DapTaskOutput) -> None:
     """Exactly the target files (a revision: at least one of them), none empty,
     Python that compiles. Raises ValueError."""
@@ -249,6 +266,27 @@ def hint(problem: str) -> str:
     for text, cause in HINTS:
         if text in problem:
             return f"Likely cause: {cause}"
+    return ""
+
+
+_NAME_ERROR = re.compile(r"NameError: name '(\w+)' is not defined")
+
+
+def name_hint(problem: str, payload: DapTaskPayload) -> str:
+    """A NameError for a function another agent's file defines: say how to call it.
+
+    Trial 3 of 8 December: main.py called check_pass_status(...) instead of
+    database.check_pass_status(...).
+    """
+    match = _NAME_ERROR.search(problem)
+    if not match:
+        return ""
+    name = match.group(1)
+    for file in payload.dependency_files:
+        if file.path.endswith(".py") and re.search(rf"^def {name}\(", file.content, re.MULTILINE):
+            module = Path(file.path).stem
+            return (f"Likely cause: {name} is a function of {file.path}; call it as "
+                    f"{module}.{name}(...) (the file imports the module, not its functions).")
     return ""
 VERIFY_TIMEOUT_SEC = 60
 TESTS_TIMEOUT_SEC = 120
@@ -1259,6 +1297,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                 patched = output is not None
             if output is None:
                 output = _read_answer(answer.text, payload)
+            repair_known_mistakes(output)
             check_output(payload, output)
             if keep_tests:
                 for file in output.files:
@@ -1303,6 +1342,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                 output.summary = (f"{payload.title}: the cut-off answer was kept after the "
                                   "checks")
                 try:
+                    repair_known_mistakes(output)
                     check_output(payload, output)
                     problem = verify(payload, output) or ""
                 except ValueError as inner:
@@ -1327,7 +1367,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         if repeated:
             # The same patch again will not apply better: ask for the whole file.
             format_hint = WHOLE_FILE_FORMAT
-        cause = hint(problem)
+        cause = hint(problem) or name_hint(problem, payload)
         same = ("\nYour answer was exactly the same as your previous one, so the problem is "
                 "still there: change the failing line." if repeated else "")
         # Only the last good answer goes back, so the conversation does not grow and a
