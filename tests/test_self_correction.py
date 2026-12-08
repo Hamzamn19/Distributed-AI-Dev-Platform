@@ -820,3 +820,38 @@ def test_a_task_sent_again_starts_with_more_variety(real_mode):
     real_mode(answer({"backend/main.py": GOOD_MAIN}))
     executor.execute(payload().model_copy(update={"previous_errors": ["still wrong"]}))
     assert real_mode.temperatures == [executor.REPEAT_TEMPERATURE]
+
+
+def test_closing_lines_without_their_last_equals_signs_are_still_read():
+    # Trial 4 of 8 December: "=== END PATCH" (no "===") landed in main.py.
+    previous = DapTaskOutput(summary="s", files=[GeneratedFile(
+        path="backend/main.py", content="a = 1\nb = 2\n")])
+    text = ("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\na = 1\n"
+            "=======\na = 3\n>>>>>>> REPLACE\n=== END PATCH\n")
+    assert executor._read_patches(text, previous).files[0].content == "a = 3\nb = 2\n"
+    read = executor._read_answer("SUMMARY: s\n=== FILE: a.py ===\nx = 1\n=== END FILE\n",
+                                 payload())
+    assert read.files[0].content == "x = 1\n"
+
+
+def test_the_database_check_runs_update_and_the_functions_without_arguments():
+    # Trial 4 of 8 December: get_class_summary() read s["average"], update_student
+    # wrote "UPDATE ... VALUES", add_student answered {"id": ...}; all passed the check.
+    summary = STUDENTS_DATABASE + (
+        "\n\ndef get_class_summary() -> dict:\n"
+        "    students = fetch_all(\"SELECT * FROM students\")\n"
+        "    return {\"average\": sum(s[\"average\"] for s in students)}\n")
+    problem = executor.verify(database_task(), output(backend__database_py=summary))
+    assert "get_class_summary() fails: KeyError: 'average'" in problem
+    assert "compute other values" in executor.hint(problem)
+    broken_update = STUDENTS_DATABASE.replace(
+        '"UPDATE students SET full_name = ? WHERE id = ?"',
+        '"UPDATE students SET full_name VALUES (?), WHERE id = ?"')
+    problem = executor.verify(database_task(), output(backend__database_py=broken_update))
+    assert "update_student(" in problem and "OperationalError" in problem
+    assert "UPDATE <table> SET <column> = ?" in executor.hint(problem)
+    only_id = STUDENTS_DATABASE.replace(
+        "    return get_student(execute(", "    return {\"id\": execute(").replace(
+        "(student_number, full_name, grade)))", "(student_number, full_name, grade))}")
+    problem = executor.verify(database_task(), output(backend__database_py=only_id))
+    assert "add_student(...) answers only {'id': " in problem

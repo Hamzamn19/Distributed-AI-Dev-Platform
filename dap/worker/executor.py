@@ -228,6 +228,13 @@ HINTS: list[tuple[str, str]] = [
      "A row breaks a CHECK of its table: fix the sample data or the CHECK. In LIKE the "
      "one-character wildcard is _ (not ?); better keep CHECK simple and check formats "
      "such as digits in the Python function with ValueError."),
+    ('near ",": syntax error',
+     "A comma where SQL does not take one. An UPDATE is written "
+     '"UPDATE <table> SET <column> = ?, <column> = ? WHERE id = ?" (no VALUES, no comma '
+     "before WHERE); the last column of a CREATE TABLE has no comma after it."),
+    ('near "VALUES": syntax error',
+     "VALUES belongs to INSERT only. An UPDATE is written "
+     '"UPDATE <table> SET <column> = ?, <column> = ? WHERE id = ?".'),
     (": syntax error",
      "Check the order of the SQL parts: SELECT ... FROM ... JOIN ... WHERE ... GROUP BY "
      "... ORDER BY ... LIMIT ..., and that every opened bracket and quote is closed."),
@@ -255,6 +262,10 @@ HINTS: list[tuple[str, str]] = [
      "A variable is given a value only inside an if, so it does not exist when the if "
      "is skipped. Give it a value before the if, for example params = () before "
      "if search:."),
+    ("KeyError",
+     "A dict has no such key. A row of fetch_all/fetch_one has only the columns of its "
+     "table (and the AS names of its SELECT): compute other values, such as an average "
+     "or a result, in Python from those columns."),
     ("UNIQUE constraint failed",
      "init_db() inserts sample data that is already there: insert it only when the table "
      "is empty."),
@@ -288,6 +299,8 @@ def name_hint(problem: str, payload: DapTaskPayload) -> str:
             return (f"Likely cause: {name} is a function of {file.path}; call it as "
                     f"{module}.{name}(...) (the file imports the module, not its functions).")
     return ""
+
+
 VERIFY_TIMEOUT_SEC = 60
 TESTS_TIMEOUT_SEC = 120
 # First words of the problem when only some generated tests fail. After the last
@@ -311,7 +324,8 @@ _RUN_FILE = (
 
 # database.py: init_db() twice (the app restarts), the five functions of every table,
 # and each of them really called once: list (also with a search), add with sample values
-# made from its parameters, get and delete of the new record.
+# made from its parameters, get, update and delete of the new record; then every other
+# function that needs no argument (a summary) once.
 _CHECK_DATABASE = '''
 import inspect, sqlite3, sys, traceback
 sys.path.insert(0, ".")
@@ -399,7 +413,7 @@ def sample(parameter, second=False):
         return True
     if "int" in kind or name.endswith("_id"):
         if second and not name.endswith("_id"):
-            return 123456789 if numbered else 50
+            return 918273645 if numbered else 50
         return 1
     if "float" in kind:
         return 50.0 if second else 1.0
@@ -407,14 +421,15 @@ def sample(parameter, second=False):
         return "2020-01-01" if second else "2030-01-01"
     if "email" in name:
         return "check@example.com"
-    if second and numbered:
-        return "123456789"
+    if second and numbered:  # 9 digits no sample row uses (trial 4: 123456789 was taken)
+        return "918273645"
     return "Check value"
 
 
+added = []  # (delete_, id) of the records the round trips added
 for table in tables:
-    list_, get_, add_, delete_ = (names[table][action]
-                                  for action in ("list", "get", "add", "delete"))
+    list_, get_, add_, update_, delete_ = (
+        names[table][action] for action in ("list", "get", "add", "update", "delete"))
     rows = call(list_)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         sys.exit(f"{list_}() must answer a list of dicts, not {rows!r:.80}")
@@ -448,8 +463,16 @@ for table in tables:
     if not isinstance(record, dict) or "id" not in record:
         sys.exit(f"{add_}(...) must answer the new record as a dict with its id, "
                  f"not {record!r:.80}. execute() answers the new id of an INSERT.")
+    if set(record) == {"id"}:
+        sys.exit(f"{add_}(...) answers only {record!r}: answer the whole new record, for "
+                 f"example new_id = execute(...) then return {get_}(new_id)")
     if not isinstance(call(get_, record["id"]), dict):
         sys.exit(f"{get_}({record['id']}) does not find the record {add_} just added")
+    # update_ with the values add_ accepted, every field given (trial 4 of 8 December:
+    # its UPDATE ... VALUES SQL was never run, as its fields were optional).
+    fields = [p for p in list(inspect.signature(getattr(database, update_)).parameters.values())[1:]
+              if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    call(update_, record["id"], *[sample(p, second) for p in fields])
     if inspect.signature(getattr(database, list_)).parameters:
         needles = [str(v) for v in record.values()
                    if isinstance(v, str) and len(v.strip()) >= 3][:5]
@@ -470,7 +493,23 @@ for table in tables:
         if any(isinstance(r, dict) and r.get("id") == record["id"] for r in misses or []):
             sys.exit("list_<things>(search) ignores the search: a search that matches "
                      "nothing must answer an empty list, not every record.")
-    call(delete_, record["id"])
+    added.append((delete_, record["id"]))
+
+# Every other function that needs no argument (a summary, statistics) runs once, over
+# the sample data and the records added above (trial 4 of 8 December:
+# get_class_summary() read s["average"], a column that does not exist, and only the
+# backend task found it).
+done = {name for found in names.values() for name in found.values()} | {"init_db"}
+for name, function in vars(database).items():
+    if (name.startswith("_") or name in done or not inspect.isfunction(function)
+            or function.__module__ != database.__name__):
+        continue
+    if not [p for p in inspect.signature(function).parameters.values()
+            if p.default is inspect.Parameter.empty
+            and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]:
+        call(name)
+for delete_, record_id in added:
+    call(delete_, record_id)
 '''
 
 # database.py, schema stage: the tables exist and init_db() can run twice. The five
@@ -886,8 +925,11 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
     return None
 
 
+# The closing line may lack its last ===: === END FILE (trial 4 of 8 December wrote
+# === END PATCH, and that line landed in main.py).
+_END_FILE = r"^=== END FILE(?: *===)?[ \t]*\r?$"
 _FILE_BLOCK = re.compile(
-    r"^=== FILE: *(?P<path>[^\s=]+) *===[ \t]*\r?\n(?P<content>.*?)^=== END FILE ===",
+    r"^=== FILE: *(?P<path>[^\s=]+) *===[ \t]*\r?\n(?P<content>.*?)" + _END_FILE,
     re.DOTALL | re.MULTILINE)
 _SUMMARY = re.compile(r"^SUMMARY:[ \t]*(?P<summary>.+?)\s*$", re.MULTILINE)
 
@@ -942,7 +984,7 @@ REJECTED_DIR = Path(tempfile.gettempdir()) / "dap-rejected"
 # end of the answer, as the closing ">>>>>>> REPLACE" line already may (_hunks).
 _PATCH_BLOCK = re.compile(
     r"^=== PATCH: *(?P<path>[^\s=]+) *===[ \t]*\r?\n(?P<body>.*?)"
-    r"(?:^=== END PATCH ===|(?=^=== PATCH:)|\Z)",
+    r"(?:^=== END PATCH(?: *===)?[ \t]*\r?$|(?=^=== PATCH:)|\Z)",
     re.DOTALL | re.MULTILINE)
 _SEARCH_START = re.compile(r"^<<<<<<< SEARCH[ \t]*\r?\n", re.MULTILINE)
 _SEARCH_SPLIT = re.compile(r"^=======[ \t]*\r?\n", re.MULTILINE)
@@ -1007,7 +1049,7 @@ def _salvage_answer(text: str) -> DapTaskOutput | None:
     files: dict[str, str] = {}
     for index, start in enumerate(starts):
         end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        body = re.split(r"^=== END FILE ===", text[start.end():end], maxsplit=1, flags=re.MULTILINE)[0]
+        body = re.split(_END_FILE, text[start.end():end], maxsplit=1, flags=re.MULTILINE)[0]
         files[start["path"]] = clean_content(body)
     return DapTaskOutput(summary="(base of the correction)",
                          files=[GeneratedFile(path=path, content=content)
