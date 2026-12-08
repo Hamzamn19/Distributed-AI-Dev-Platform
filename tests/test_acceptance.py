@@ -86,3 +86,30 @@ def test_expected_records_come_from_the_decomposer_line():
     assert acceptance.expected_records([T()]) == ["books", "loan_items"]
     T.description = "no list"
     assert acceptance.expected_records([T()]) == []
+
+
+def test_a_create_refused_by_a_rule_is_tried_again_with_realistic_values(tmp_path):
+    # Trial 6 of 8 December: "Student number must be exactly 9 digits" refused the
+    # made-up values, and get, update and delete were never tried.
+    main = APP_HEAD + '''
+class ItemIn(BaseModel):
+    name: str
+    item_number: str
+    grade: int = Field(ge=0, le=100)
+
+
+@app.get("/api/items")
+def list_items(search: str | None = None) -> list[dict]:
+    return database.list_items(search)
+
+
+@app.post("/api/items", status_code=201)
+def add_item(item: ItemIn) -> dict:
+    if not (item.item_number.isdigit() and len(item.item_number) == 9) or item.grade < 10:
+        raise HTTPException(status_code=400, detail="Item number must be exactly 9 digits")
+    return database.add_item(item.name)
+''' + APP_TAIL
+    main = main.replace("from pydantic import BaseModel", "from pydantic import BaseModel, Field")
+    report = acceptance.run(make_app(tmp_path, **{"backend/main.py": main}), ["items"])
+    creates = [c for c in report["checks"] if c["step"] == "create"]
+    assert [c["result"] for c in creates] == ["pass"], creates

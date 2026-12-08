@@ -169,8 +169,12 @@ def plural(one):
     return one + ("es" if one.endswith(("s", "x", "ch", "sh")) else "s")
 
 
-def value(name, part):
+def value(name, part, realistic=False):
+    """A value the request model accepts. realistic: the second try, for a create
+    that a rule refused (trial 6 of 8 December: "Student number must be exactly 9
+    digits" refused 1 and "Check ..."): a 9-digit number, a grade in the middle."""
     part, low = follow(part), name.lower()
+    numbered = any(word in low for word in ("number", "phone", "code", "_no"))
     kind, fmt = part.get("type"), part.get("format", "")
     if "enum" in part:
         return part["enum"][0]
@@ -188,8 +192,12 @@ def value(name, part):
             return first_id(plural(low[:-3]))
         low_limit = part.get("minimum", part.get("exclusiveMinimum", 0))
         number = max(1, low_limit + (1 if "exclusiveMinimum" in part else 0))
+        if realistic:
+            number = random.randint(100000000, 999999999) if numbered else 50
         if "maximum" in part:
             number = min(number, part["maximum"])
+            if realistic:
+                number = max(low_limit, (low_limit + part["maximum"]) // 2)
         return number if kind == "integer" else float(number)
     if kind == "boolean":
         return False
@@ -206,17 +214,20 @@ def value(name, part):
         return "12:00"
     if fmt == "email" or "email" in low:
         return f"check{random.randint(1000, 9999)}@example.com"
+    if realistic and numbered:
+        return str(random.randint(10 ** 8, 10 ** 9 - 1))[: part.get("maxLength", 9)]
     text = f"Check {low.replace('_', ' ')} {random.randint(1000, 9999)}"
     if part.get("maxLength"):
         text = text[: part["maxLength"]]
     return text.ljust(part.get("minLength", 0), "x")
 
 
-def body_for(path, method):
+def body_for(path, method, realistic=False):
     operation = paths.get(path, {}).get(method, {})
     content = operation.get("requestBody", {}).get("content", {}).get("application/json", {})
     model = follow(content.get("schema", {}))
-    return {name: value(name, part) for name, part in model.get("properties", {}).items()}
+    return {name: value(name, part, realistic)
+            for name, part in model.get("properties", {}).items()}
 
 
 for name in found:
@@ -236,6 +247,11 @@ for name in found:
         continue
     body = body_for(base, "post")
     outcome, response = call(name, "create", "POST", base, (200, 201), body)
+    realistic = outcome == "rule"
+    if realistic:  # a rule refused the made-up values: once more with realistic ones
+        result["checks"].pop()
+        body = body_for(base, "post", realistic=True)
+        outcome, response = call(name, "create", "POST", base, (200, 201), body)
     new_id = None
     if outcome == "pass":
         try:
@@ -280,7 +296,7 @@ for name in found:
     one = re.sub(r"\{[^}]+\}", str(new_id), item)
     call(name, "get", "GET", one, (200,))
     if "put" in paths[item]:
-        call(name, "update", "PUT", one, (200,), body_for(item, "put") or body)
+        call(name, "update", "PUT", one, (200,), body_for(item, "put", realistic) or body)
     else:
         add(name, "update", "fail", f"no PUT {item} route")
     if "delete" in paths[item]:
