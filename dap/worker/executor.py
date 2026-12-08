@@ -822,8 +822,29 @@ def check_frontend(page: str, main_source: str, extra_source: str = "") -> str |
     if missing:
         problems.append("the script of frontend/index.html looks up element ids that the "
                         "page does not have: " + ", ".join(missing) + " (give an element "
-                        "that id, outside any <!-- comment -->, or look up an id it has)")
+                        "that id, outside any <!-- comment -->, or look up an id it has). "
+                        "Write the elements in the HTML body, not in the script, for "
+                        "example:\n" + "\n".join(f"    {element_for(i)}" for i in missing))
     return "\n".join(problems) or None
+
+
+def element_for(element_id: str) -> str:
+    """The HTML element the page shell of the template uses for an id.
+
+    Trial 5 of 8 December: the page had a script but no stats or sections, and three
+    answers changed only the script, as "give an element that id" was all they read.
+    """
+    kind, _, name = element_id.partition("-")
+    words = name.replace("_", " ").replace("-", " ").capitalize()
+    if kind == "stat" and name:
+        return (f'<div class="card stat"><span id="{element_id}">0</span>'
+                f"<small>{words}</small></div>   (inside <div class=\"stats\">)")
+    if kind == "search" and name:
+        return f'<input id="{element_id}" type="search" placeholder="Search...">'
+    if kind == "form" and name:
+        return (f'<form id="{element_id}" class="form-grid card-inset"> ... the inputs, '
+                "a submit button ... </form>")
+    return f'<div id="{element_id}"></div>'
 
 
 def run_generated_tests(root: Path) -> str | None:

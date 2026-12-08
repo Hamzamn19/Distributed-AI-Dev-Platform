@@ -855,3 +855,13 @@ def test_the_database_check_runs_update_and_the_functions_without_arguments():
         "(student_number, full_name, grade)))", "(student_number, full_name, grade))}")
     problem = executor.verify(database_task(), output(backend__database_py=only_id))
     assert "add_student(...) answers only {'id': " in problem
+
+def test_a_missing_element_id_is_shown_as_the_html_to_write():
+    # Trial 5 of 8 December: the page had only a script; three answers changed the
+    # script alone, as the message did not say what to write.
+    page = ('<script>document.getElementById("stat-total_students").textContent = 1;\n'
+            'api("/api/items"); document.getElementById("list-items");</script>')
+    problem = executor.check_frontend(page, GOOD_MAIN)
+    assert "Write the elements in the HTML body" in problem
+    assert '<span id="stat-total_students">0</span><small>Total students</small>' in problem
+    assert '<div id="list-items"></div>' in problem
