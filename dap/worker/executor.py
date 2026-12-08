@@ -220,7 +220,9 @@ HINTS: list[tuple[str, str]] = [
     ("no such table", "A query names a table that init_db() does not create."),
     ("incomplete input",
      "A SQL string is not finished: every opening bracket and quote must be closed. "
-     "Check each CREATE TABLE statement on its own, then its INSERT statements."),
+     "Check each CREATE TABLE statement on its own, then its INSERT statements. A comma "
+     "after a piece of the SQL string (\"...\",) cuts the SQL there: the pieces of one "
+     "string are written next to each other without commas."),
     ("which backend/main.py does not have",
      "Delete from the page every part that uses those paths: its section, table, form, "
      "buttons and JavaScript. The page shows only what backend/main.py offers."),
@@ -228,8 +230,10 @@ HINTS: list[tuple[str, str]] = [
      "Keep the ready lines above '--- write below this line ---' of tests/test_app.py: they "
      "give the `client`; tests/conftest.py is ready and must not be written."),
     ("execute() takes from 1 to 2 positional arguments",
-     "execute(sql, params) runs one statement with ONE tuple of values. For several "
-     "sample rows, loop: for row in [(...), (...)]: execute(\"INSERT ... VALUES (?, ?)\", row)."),
+     "execute(sql, params) takes the SQL as ONE string and ONE tuple of values. The "
+     "pieces of one long SQL string are written next to each other WITHOUT a comma "
+     "between them (a comma makes each piece a separate argument). For several sample "
+     "rows, loop: for row in [(...), (...)]: execute(\"INSERT ... VALUES (?, ?)\", row)."),
     ("UnboundLocalError",
      "A variable is given a value only inside an if, so it does not exist when the if "
      "is skipped. Give it a value before the if, for example params = () before "
@@ -904,7 +908,9 @@ _PATCH_BLOCK = re.compile(
     re.DOTALL | re.MULTILINE)
 _SEARCH_START = re.compile(r"^<<<<<<< SEARCH[ \t]*\r?\n", re.MULTILINE)
 _SEARCH_SPLIT = re.compile(r"^=======[ \t]*\r?\n", re.MULTILINE)
-_REPLACE_END = re.compile(r"^>>>>>>> REPLACE[ \t]*$", re.MULTILINE)
+# A second ======= line also ends the new lines: small models close with it instead
+# of >>>>>>> REPLACE (trial 2 of 8 December), and it must never land in the file.
+_REPLACE_END = re.compile(r"^(?:>>>>>>> REPLACE|=======)[ \t]*$", re.MULTILINE)
 
 
 def _hunks(body: str) -> list[tuple[str, str]]:
@@ -1050,6 +1056,11 @@ def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
             content = _apply_hunk(content, old, new, path)
         files[path] = content
         changed.append(path)
+    if all(files[file.path] == file.content for file in previous.files):
+        # Trial 2 of 8 December: SEARCH and REPLACE were the same lines, so the
+        # "fix" changed nothing and the same error came back.
+        raise ValueError("your PATCH changes nothing: the new lines are the same as the "
+                         "SEARCH lines. Change the line that causes the problem")
     summary = _SUMMARY.search(text)
     return DapTaskOutput(
         summary=f"{summary['summary'] if summary else previous.summary} "
@@ -1280,7 +1291,8 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         except (ValueError, json.JSONDecodeError) as exc:
             problem = str(exc)
             if ("SEARCH lines were not found" in problem or "no <<<<<<< SEARCH" in problem
-                    or problem == LOOPING or "SEARCH lines are found" in problem):
+                    or problem == LOOPING or "SEARCH lines are found" in problem
+                    or "your PATCH changes nothing" in problem):
                 # The model cannot copy its own lines: ask for the whole file next time.
                 format_hint = WHOLE_FILE_FORMAT
             # One FILE block whose only fault is the missing closing marker: keep it and

@@ -767,6 +767,33 @@ def test_an_answer_stuck_in_a_loop_is_not_applied_and_the_whole_file_is_asked(re
     assert not executor._looping(GOOD_DATABASE * 3)
 
 
+def test_a_second_separator_line_closes_the_new_lines_and_never_lands_in_the_file():
+    # Trial 2 of 8 December: "=======" instead of ">>>>>>> REPLACE" went into database.py.
+    previous = DapTaskOutput(summary="s", files=[GeneratedFile(
+        path="backend/main.py", content="a = 1\nb = 2\n")])
+    text = ("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\na = 1\n"
+            "=======\na = 3\n=======\n=== END PATCH ===\n")
+    assert executor._read_patches(text, previous).files[0].content == "a = 3\nb = 2\n"
+
+
+def test_a_patch_that_changes_nothing_is_sent_back_for_the_whole_file(real_mode):
+    same = LLMResponse(
+        text=("SUMMARY: fixed\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+              f"{BROKEN_MAIN}=======\n{BROKEN_MAIN}>>>>>>> REPLACE\n=== END PATCH ===\n"),
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}), same,
+                      answer({"backend/main.py": GOOD_MAIN}))
+    executor.execute(payload())
+    assert "your PATCH changes nothing" in calls[2][-1]["content"]
+    assert "whole corrected file" in calls[2][-1]["content"]
+
+
+def test_a_comma_inside_a_long_sql_string_gets_its_likely_cause():
+    assert "WITHOUT a comma" in executor.hint(
+        "TypeError: execute() takes from 1 to 2 positional arguments but 4 were given")
+    assert "without commas" in executor.hint("sqlite3.OperationalError: incomplete input")
+
+
 def test_python_functions_inside_sql_get_their_likely_cause():
     assert "no Python functions such as str()" in executor.hint(
         "sqlite3.OperationalError: no such function: str")
