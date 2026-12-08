@@ -747,6 +747,26 @@ def test_an_add_whose_rules_refuse_the_first_samples_gets_realistic_ones():
     assert "add_student(...) answered None without an error" in problem
 
 
+def test_several_rows_in_one_execute_get_their_likely_cause():
+    assert "for row in" in executor.hint(
+        "TypeError: execute() takes from 1 to 2 positional arguments but 6 were given")
+
+
+def test_an_answer_stuck_in_a_loop_is_not_applied_and_the_whole_file_is_asked(real_mode):
+    # Fourth run of 8 December: 428 lines, 31 different; its patches then matched
+    # 51 times and the task failed.
+    looping = LLMResponse(
+        text="SUMMARY: s\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\nx\n=======\n"
+             + 'execute("INSERT INTO items (name) VALUES (?)", ("a",))\n' * 120,
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}), looping,
+                      answer({"backend/main.py": GOOD_MAIN}))
+    assert executor.execute(payload()).files[0].content == GOOD_MAIN
+    assert executor.LOOPING in calls[2][-1]["content"]
+    assert "whole corrected file" in calls[2][-1]["content"]
+    assert not executor._looping(GOOD_DATABASE * 3)
+
+
 def test_python_functions_inside_sql_get_their_likely_cause():
     assert "no Python functions such as str()" in executor.hint(
         "sqlite3.OperationalError: no such function: str")

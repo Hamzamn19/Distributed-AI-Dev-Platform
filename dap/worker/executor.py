@@ -227,6 +227,9 @@ HINTS: list[tuple[str, str]] = [
     ("fixture 'client' not found",
      "Keep the ready lines above '--- write below this line ---' of tests/test_app.py: they "
      "give the `client`; tests/conftest.py is ready and must not be written."),
+    ("execute() takes from 1 to 2 positional arguments",
+     "execute(sql, params) runs one statement with ONE tuple of values. For several "
+     "sample rows, loop: for row in [(...), (...)]: execute(\"INSERT ... VALUES (?, ?)\", row)."),
     ("UnboundLocalError",
      "A variable is given a value only inside an if, so it does not exist when the if "
      "is skipped. Give it a value before the if, for example params = () before "
@@ -1003,6 +1006,20 @@ def _apply_hunk(content: str, old: str, new: str, path: str) -> str:
         "the file you wrote (same spaces and line breaks)")
 
 
+LOOPING = ("your answer repeats the same lines again and again (the model got stuck in a "
+           "loop): write every line only once")
+
+
+def _looping(text: str) -> bool:
+    """True when an answer is mostly the same few lines over and over.
+
+    A small model at a low temperature can loop until max_tokens (test of 8 December:
+    428 lines, 31 different); such an answer must not become the base of a patch.
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return len(lines) >= 80 and len(set(lines)) < len(lines) / 4
+
+
 def _as_answer(output: DapTaskOutput) -> str:
     """The files of an output written as one answer in the FILE block format."""
     blocks = "".join(
@@ -1216,6 +1233,8 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         patched = False
         format_hint = PATCH_FORMAT
         try:
+            if _looping(answer.text):
+                raise ValueError(LOOPING)
             # A correction may patch the last answer instead of writing the files again;
             # when that answer was cut off, its written part is still a usable base.
             # A broken correction never replaces the last good file: the next patch
@@ -1260,7 +1279,8 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             problem = verify(payload, output) or ""
         except (ValueError, json.JSONDecodeError) as exc:
             problem = str(exc)
-            if "SEARCH lines were not found" in problem or "no <<<<<<< SEARCH" in problem:
+            if ("SEARCH lines were not found" in problem or "no <<<<<<< SEARCH" in problem
+                    or problem == LOOPING or "SEARCH lines are found" in problem):
                 # The model cannot copy its own lines: ask for the whole file next time.
                 format_hint = WHOLE_FILE_FORMAT
             # One FILE block whose only fault is the missing closing marker: keep it and

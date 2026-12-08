@@ -49,9 +49,11 @@ def init_db() -> None:
     #     )
     # The last column ends with `)"`: the bracket of CREATE TABLE, then the quote.
     # A missing bracket is the most common error: sqlite3 answers "incomplete input".
-    # Then the sample data, one table at a time:
+    # Then the sample data, one table at a time; execute() takes ONE tuple of values,
+    # so several rows are inserted in a loop:
     #     if not fetch_one("SELECT id FROM <things> LIMIT 1"):
-    #         execute("INSERT INTO <things> (<field>, ...) VALUES (?, ...)", (<value>, ...))
+    #         for row in [(<value>, <value>), (<value>, <value>), (<value>, <value>)]:
+    #             execute("INSERT INTO <things> (<field>, <field>) VALUES (?, ?)", row)
 
 
 # list_<things>, get_<thing>, add_<thing>, update_<thing>, delete_<thing> for every table,
