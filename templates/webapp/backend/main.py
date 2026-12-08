@@ -25,9 +25,11 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
 - A literal route (for example /api/<things>/export.csv) is declared BEFORE
   /api/<things>/{id}: FastAPI matches in declaration order and {id} catches it first.
 - A ValueError from database.py becomes HTTP 400 {"detail": "..."} by itself (handler
-  below): do not catch it in the routes.
+  below): do not catch it in the routes. So does a refused UNIQUE, CHECK or link
+  (sqlite3.IntegrityError), for example a duplicate number.
 """
 
+import sqlite3
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -44,6 +46,12 @@ database.init_db()
 @app.exception_handler(ValueError)
 def business_rule_broken(request: Request, exc: ValueError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+def constraint_broken(request: Request, exc: sqlite3.IntegrityError) -> JSONResponse:
+    """A duplicate or refused value is the user's mistake (400), not a crash (500)."""
+    return JSONResponse(status_code=400, content={"detail": f"Not saved: {exc}"})
 
 
 def found(record, name: str = "Record"):

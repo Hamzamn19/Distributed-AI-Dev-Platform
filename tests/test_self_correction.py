@@ -865,3 +865,10 @@ def test_a_missing_element_id_is_shown_as_the_html_to_write():
     assert "Write the elements in the HTML body" in problem
     assert '<span id="stat-total_students">0</span><small>Total students</small>' in problem
     assert '<div id="list-items"></div>' in problem
+
+def test_the_test_mistakes_of_trial_6_get_their_likely_cause():
+    assert "read its body with .json()" in executor.hint(
+        "TypeError: object of type 'Response' has no len()")
+    assert "read its body with .json()" in executor.hint(
+        "TypeError: 'Response' object is not subscriptable")
+    assert "use the \"id\" of the create answer" in executor.hint("E   assert 404 == 200")

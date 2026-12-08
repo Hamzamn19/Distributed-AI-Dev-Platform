@@ -250,6 +250,13 @@ HINTS: list[tuple[str, str]] = [
     ("which backend/main.py does not have",
      "Delete from the page every part that uses those paths: its section, table, form, "
      "buttons and JavaScript. The page shows only what backend/main.py offers."),
+    # Trial 6 of 8 December: len(client.get(...)) and a fixed /api/students/1.
+    ("'Response'",
+     "client.get(...)/post(...) answers a Response, not the data: read its body with "
+     ".json(), for example rows = client.get(\"/api/<things>\").json(), then len(rows)."),
+    ("assert 404 ==",
+     "The test asks for a record by a fixed id (for example /api/<things>/1) that does "
+     "not exist: create the record in the test and use the \"id\" of the create answer."),
     ("fixture 'client' not found",
      "Keep the ready lines above '--- write below this line ---' of tests/test_app.py: they "
      "give the `client`; tests/conftest.py is ready and must not be written."),

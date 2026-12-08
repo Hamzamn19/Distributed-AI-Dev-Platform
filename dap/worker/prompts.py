@@ -65,11 +65,16 @@ GUIDE: dict[TaskType, str] = {
         "create, get, update and delete of every record itself, so test what only the "
         "requirement says: one short create-and-list test per record type, then one test "
         "per business rule (a broken rule answers 400) and per action of the requirement. "
+        "Refused input answers 400 (a rule of database.py) or 422 (a Field limit of the "
+        "request model): assert response.status_code in (400, 422). "
         "Keep it small: at most 10 tests, each short (a few asserts, no long setup). "
         "Use only the routes and fields that backend/main.py really has. When a test "
         "needs an existing record, create it with values that satisfy the rules, and "
         "never read ['id'] of an answer that may be a 400: check the status first (or "
-        "pytest.skip when the setup is refused)."
+        "pytest.skip when the setup is refused). init_db() adds sample records and all "
+        "tests share one database: a unique value (a number, a code, an e-mail) must be "
+        "one the sample data does not use, and different in every test (for example "
+        "900000001, 900000002, ...)."
     ),
     TaskType.REVISION: (
         "The application is already built and works. A follow-up request from the user "
@@ -88,7 +93,8 @@ TESTING_GROUPS = (
     "the records: one short create-and-list test per record type (at most 4 tests)",
     "the actions: one test per action of the requirement, such as loan, return or "
     "reserve (at most 3 tests)",
-    "the rules and counts: one test per business rule (a broken rule answers 400) and "
+    "the rules and counts: one test per business rule (refused input answers 400 or "
+    "422) and "
     "one for GET /api/stats when the requirement has counts (at most 3 tests)",
 )
 
