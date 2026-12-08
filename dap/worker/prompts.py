@@ -32,9 +32,10 @@ GUIDE: dict[TaskType, str] = {
         "with its fields and links; create one table per kind with sensible constraints "
         "and sample data; write all five list_/get_/add_/update_/delete_ functions for "
         "EVERY table, plus one function per business rule or action of the requirement. "
-        "The search of list_<things> must really filter a text column (LIKE ? with "
-        "f'%{search}%'): searching a stored value finds it, a search that matches "
-        "nothing answers an empty list."
+        "Write each list_<things> with the ready helper search_rows(\"<things>\", "
+        "[<text columns>], search) of backend/db.py instead of building its SQL: "
+        "searching a stored value finds it, a search that matches nothing answers an "
+        "empty list."
     ),
     TaskType.BACKEND: (
         "Write the FastAPI routes under /api for every table of backend/database.py: list "

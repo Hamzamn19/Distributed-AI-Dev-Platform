@@ -195,11 +195,13 @@ HINTS: list[tuple[str, str]] = [
     ('near "WHERE": syntax error',
      "In SQL the WHERE part comes before ORDER BY and LIMIT. Build the query as "
      'sql = "SELECT * FROM <table>", add " WHERE ..." only when there is a search, '
-     'and add " ORDER BY ..." at the very end.'),
+     'and add " ORDER BY ..." at the very end. Simpler: a list of one table is just '
+     'return search_rows("<table>", ["<text column>", ...], search).'),
     ('near "ORDER": syntax error',
      "ORDER BY is written twice or too early. Start with "
      'sql = "SELECT * FROM <table>" (no ORDER BY in it), add " WHERE ..." only when '
-     'there is a search, and add " ORDER BY ..." once, at the very end.'),
+     'there is a search, and add " ORDER BY ..." once, at the very end. Simpler: a list '
+     'of one table is just return search_rows("<table>", ["<text column>", ...], search).'),
     ("no such function: REGEXP",
      "SQLite has no REGEXP. Keep CHECK constraints simple (IN (...), >= 0, length(...)) "
      "and check formats such as digits or e-mail in the Python function: "
@@ -224,6 +226,10 @@ HINTS: list[tuple[str, str]] = [
     ("fixture 'client' not found",
      "Keep the ready lines above '--- write below this line ---' of tests/test_app.py: they "
      "give the `client`; tests/conftest.py is ready and must not be written."),
+    ("UnboundLocalError",
+     "A variable is given a value only inside an if, so it does not exist when the if "
+     "is skipped. Give it a value before the if, for example params = () before "
+     "if search:."),
     ("UNIQUE constraint failed",
      "init_db() inserts sample data that is already there: insert it only when the table "
      "is empty."),
@@ -520,7 +526,7 @@ def _defined_names(source: str) -> set[str]:
     return names
 
 
-HELPERS = {"connect", "execute", "fetch_all", "fetch_one"}  # backend/db.py
+HELPERS = {"connect", "execute", "fetch_all", "fetch_one", "search_rows"}  # backend/db.py
 
 
 def check_database_calls(main_source: str, database_source: str) -> str | None:
@@ -971,6 +977,15 @@ def _apply_hunk(content: str, old: str, new: str, path: str) -> str:
         "the file you wrote (same spaces and line breaks)")
 
 
+def _as_answer(output: DapTaskOutput) -> str:
+    """The files of an output written as one answer in the FILE block format."""
+    blocks = "".join(
+        f"{prompts.FILE_START.format(path=file.path)}\n{file.content}"
+        f"{'' if file.content.endswith(chr(10)) else chr(10)}{prompts.FILE_END}\n"
+        for file in output.files)
+    return f"SUMMARY: {output.summary}\n{blocks}"
+
+
 def _read_patches(text: str, previous: DapTaskOutput) -> DapTaskOutput | None:
     """The previous files with the answer's PATCH blocks applied; None when there are none.
 
@@ -1172,6 +1187,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                     payload.title, f" ({label})" if label else "", round_number + 1,
                     answer.prompt_tokens, answer.completion_tokens, answer.duration_ms / 1000)
         output = None
+        patched = False
         format_hint = PATCH_FORMAT
         try:
             # A correction may patch the last answer instead of writing the files again;
@@ -1184,6 +1200,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             # A full FILE answer wins over a patch: the model chose to rewrite.
             if round_number and base and not _FILE_BLOCK.search(answer.text):
                 output = _read_patches(answer.text, base)
+                patched = output is not None
             if output is None:
                 output = _read_answer(answer.text, payload)
             check_output(payload, output)
@@ -1208,7 +1225,10 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                                 + ", ".join(gone) + ". Keep every table written so far "
                                 "and only add the new one")
             last_good = output
-            last_good_text = answer.text
+            # After a patch the model must see the files as they are now, not its
+            # patch: otherwise it copies the patch's old SEARCH lines into the next
+            # patch, which no longer match (test of 8 December, answer 3).
+            last_good_text = _as_answer(output) if patched else answer.text
             if cancel_requested():
                 raise TaskCanceled("cancelled by the user")
             problem = verify(payload, output) or ""

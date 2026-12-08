@@ -636,6 +636,66 @@ def test_the_same_answer_again_is_asked_as_a_whole_file(real_mode):
     assert "whole corrected file" in calls[2][-1]["content"]
 
 
+def test_after_a_patch_the_model_sees_the_patched_file_not_its_patch(real_mode):
+    # Second run of 8 December: the model copied the old SEARCH lines of its own
+    # patch into the next patch, because the patch was all it was shown.
+    still_broken = BROKEN_MAIN + "# patched once\n"
+    patch = LLMResponse(
+        text=("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+              f"{BROKEN_MAIN}=======\n{still_broken}>>>>>>> REPLACE\n=== END PATCH ===\n"),
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}), patch,
+                      answer({"backend/main.py": GOOD_MAIN}))
+    executor.execute(payload())
+    shown = calls[2][-2]["content"]
+    assert calls[2][-2]["role"] == "assistant"
+    assert "=== FILE: backend/main.py ===" in shown and "# patched once" in shown
+    assert "<<<<<<< SEARCH" not in shown
+
+
+def test_a_variable_set_only_inside_an_if_gets_its_likely_cause():
+    assert "Give it a value before the if" in executor.hint(
+        "UnboundLocalError: cannot access local variable 'params' where it is not "
+        "associated with a value")
+
+
+def test_a_list_written_with_the_ready_search_rows_passes_every_check():
+    # The SQL of a list (WHERE before ORDER BY) was the most common mistake; the
+    # ready helper builds it, so the list is one line.
+    database = GOOD_DATABASE.replace(
+        "from backend.db import connect, execute, fetch_all, fetch_one",
+        "from backend.db import connect, execute, fetch_all, fetch_one, search_rows",
+    ).replace(
+        '    return fetch_all("SELECT id, name FROM items WHERE name LIKE ? ORDER BY id",\n'
+        "                     (f\"%{search or ''}%\",))",
+        '    return search_rows("items", ["name"], search)')
+    assert 'search_rows("items", ["name"], search)' in database
+    assert executor.verify(database_task(), output(backend__database_py=database)) is None
+
+
+def test_search_rows_builds_the_sql_in_the_right_order(tmp_path, monkeypatch):
+    import importlib.util
+    import shutil
+
+    # A copy: loading the template itself would leave a __pycache__ in templates/.
+    copy = shutil.copy(executor.prompts.TEMPLATE_DIR / "backend" / "db.py", tmp_path / "db.py")
+    spec = importlib.util.spec_from_file_location("template_db", copy)
+    db = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(db)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "app.db")
+    db.execute("CREATE TABLE students (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+               "full_name TEXT, student_number TEXT)")
+    for name, number in (("Ada Lovelace", "123456789"), ("Alan Turing", "987654321")):
+        db.execute("INSERT INTO students (full_name, student_number) VALUES (?, ?)",
+                   (name, number))
+    columns = ["full_name", "student_number"]
+    assert [r["full_name"] for r in db.search_rows("students", columns)] == [
+        "Alan Turing", "Ada Lovelace"]  # newest first
+    assert [r["full_name"] for r in db.search_rows("students", columns, "9876")] == [
+        "Alan Turing"]
+    assert db.search_rows("students", columns, "zzqxjv77") == []
+
+
 def test_a_task_sent_again_starts_with_more_variety(real_mode):
     real_mode(answer({"backend/main.py": GOOD_MAIN}))
     executor.execute(payload().model_copy(update={"previous_errors": ["still wrong"]}))

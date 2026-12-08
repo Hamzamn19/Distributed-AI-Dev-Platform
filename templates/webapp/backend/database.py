@@ -9,6 +9,8 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
       fetch_all(sql, params=()) -> list[dict]
       fetch_one(sql, params=()) -> dict | None
       execute(sql, params=()) -> int        INSERT: the new id; UPDATE/DELETE: changed rows
+      search_rows(table, columns, search=None) -> list[dict]   a whole list_<things>: newest
+          first, a search keeps the rows whose text columns contain it (SQL in the right order)
 - init_db() creates every table with CREATE TABLE IF NOT EXISTS and may run any number
   of times: sample data only when the table is empty (or INSERT OR IGNORE).
   Add 3 to 5 realistic sample records per table, so the app is not empty at first start.
@@ -32,7 +34,7 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
   Actions of the requirement (for example complete_<thing>, assign_<thing>) are functions too.
 """
 
-from backend.db import connect, execute, fetch_all, fetch_one
+from backend.db import connect, execute, fetch_all, fetch_one, search_rows
 
 
 def init_db() -> None:
@@ -53,11 +55,16 @@ def init_db() -> None:
 
 
 # list_<things>, get_<thing>, add_<thing>, update_<thing>, delete_<thing> for every table,
-# then the functions of the business rules and actions. A list with its search, for
-# example (in SQL, WHERE comes before ORDER BY):
+# then the functions of the business rules and actions. Write every list with the ready
+# search_rows, naming the text columns its search looks in; do not build that SQL by hand:
 #     def list_<things>(search: str | None = None) -> list[dict]:
-#         sql, params = "SELECT * FROM <things>", ()
+#         return search_rows("<things>", ["<text column>", "<other text column>"], search)
+# Only a list that needs a JOIN (for example "customer_name") writes its SQL, in this
+# order: sql = "SELECT ... FROM ... JOIN ...", then " WHERE ..." only when there is a
+# search, then " ORDER BY ..." once, at the very end:
+#     def list_<things>(search: str | None = None) -> list[dict]:
+#         sql, params = "SELECT o.*, c.name AS customer_name FROM <things> o JOIN customers c ON c.id = o.customer_id", ()
 #         if search:
-#             sql += " WHERE <text column> LIKE ? OR <other text column> LIKE ?"
+#             sql += " WHERE o.<text column> LIKE ? OR c.name LIKE ?"
 #             params = (f"%{search}%", f"%{search}%")
-#         return fetch_all(sql + " ORDER BY id DESC", params)
+#         return fetch_all(sql + " ORDER BY o.id DESC", params)
