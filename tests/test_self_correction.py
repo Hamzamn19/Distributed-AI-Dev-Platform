@@ -872,3 +872,51 @@ def test_the_test_mistakes_of_trial_6_get_their_likely_cause():
     assert "read its body with .json()" in executor.hint(
         "TypeError: 'Response' object is not subscriptable")
     assert "use the \"id\" of the create answer" in executor.hint("E   assert 404 == 200")
+
+def test_update_row_changes_the_given_columns_and_answers_the_row(tmp_path, monkeypatch):
+    import importlib.util
+    import shutil
+
+    copy = shutil.copy(executor.prompts.TEMPLATE_DIR / "backend" / "db.py", tmp_path / "db.py")
+    spec = importlib.util.spec_from_file_location("template_db", copy)
+    db = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(db)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "app.db")
+    db.execute("CREATE TABLE students (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+               "full_name TEXT, grade INTEGER)")
+    new_id = db.execute("INSERT INTO students (full_name, grade) VALUES (?, ?)", ("Ada", 40))
+    row = db.update_row("students", new_id, {"grade": 90, "full_name": None})
+    assert row == {"id": new_id, "full_name": "Ada", "grade": 90}
+    assert db.update_row("students", 999, {"grade": 1}) is None
+
+
+def test_an_update_with_keyword_fields_and_one_with_update_row_are_both_checked():
+    # Trial 7 of 8 December: update_student(student_id, **kwargs) built
+    # "UPDATE ... SET a, b VALUES (...)" and the check called it with no field.
+    kwargs_update = STUDENTS_DATABASE.replace(
+        "def update_student(student_id: int, full_name: str) -> dict | None:\n"
+        '    execute("UPDATE students SET full_name = ? WHERE id = ?", (full_name, student_id))',
+        "def update_student(student_id: int, **kwargs) -> dict | None:\n"
+        "    if kwargs:\n"
+        '        execute(f"UPDATE students SET {\', \'.join(kwargs)} VALUES (?)", '
+        "tuple(kwargs.values()))")
+    assert "**kwargs" in kwargs_update
+    problem = executor.verify(database_task(), output(backend__database_py=kwargs_update))
+    assert "update_student(" in problem and "OperationalError" in problem
+    with_helper = STUDENTS_DATABASE.replace(
+        '    execute("UPDATE students SET full_name = ? WHERE id = ?", (full_name, student_id))\n'
+        "    return get_student(student_id)",
+        '    return update_row("students", student_id, {"full_name": full_name})').replace(
+        "fetch_one, search_rows\n", "fetch_one, search_rows, update_row\n")
+    assert "update_row(" in with_helper
+    assert executor.verify(database_task(), output(backend__database_py=with_helper)) is None
+
+
+def test_tests_that_expect_one_status_for_refused_input_accept_both():
+    # Trial 7 of 8 December: four tests asserted 400 where the request model said 422.
+    tests = output(tests__test_app_py="assert r.status_code == 400\nassert r.status_code == 422\n"
+                   "assert r.status_code == 201\n")
+    executor.repair_known_mistakes(tests)
+    assert tests.files[0].content == ("assert r.status_code in (400, 422)\n"
+                                      "assert r.status_code in (400, 422)\n"
+                                      "assert r.status_code == 201\n")

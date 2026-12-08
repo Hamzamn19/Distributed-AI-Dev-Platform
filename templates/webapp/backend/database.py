@@ -11,6 +11,8 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
       execute(sql, params=()) -> int        INSERT: the new id; UPDATE/DELETE: changed rows
       search_rows(table, columns, search=None) -> list[dict]   a whole list_<things>: newest
           first, a search keeps the rows whose text columns contain it (SQL in the right order)
+      update_row(table, row_id, values: dict) -> dict | None   a whole update_<thing>: sets the
+          given columns (None ones are kept), answers the row after it, None when missing
 - init_db() creates every table with CREATE TABLE IF NOT EXISTS and may run any number
   of times: sample data only when the table is empty (or INSERT OR IGNORE).
   Add 3 to 5 realistic sample records per table, so the app is not empty at first start.
@@ -34,7 +36,7 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
   Actions of the requirement (for example complete_<thing>, assign_<thing>) are functions too.
 """
 
-from backend.db import connect, execute, fetch_all, fetch_one, search_rows
+from backend.db import connect, execute, fetch_all, fetch_one, search_rows, update_row
 
 
 def init_db() -> None:
@@ -61,6 +63,10 @@ def init_db() -> None:
 # search_rows, naming the text columns its search looks in; do not build that SQL by hand:
 #     def list_<things>(search: str | None = None) -> list[dict]:
 #         return search_rows("<things>", ["<text column>", "<other text column>"], search)
+# and every update with the ready update_row, after the checks of its rules; do not build
+# that UPDATE SQL by hand:
+#     def update_<thing>(<thing>_id: int, <field>, <field>) -> dict | None:
+#         return update_row("<things>", <thing>_id, {"<field>": <field>, "<field>": <field>})
 # Only a list that needs a JOIN (for example "customer_name") writes its SQL, in this
 # order: sql = "SELECT ... FROM ... JOIN ...", then " WHERE ..." only when there is a
 # search, then " ORDER BY ..." once, at the very end:

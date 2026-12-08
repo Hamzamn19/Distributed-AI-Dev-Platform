@@ -102,6 +102,7 @@ def clean_content(text: str) -> str:
 # Mistakes that are always the same text and have one right form: repaired here
 # instead of costing a correction round each.
 _MOUNT_AS_DECORATOR = re.compile(r"^@(app\.mount\()", re.MULTILINE)
+_REFUSED_STATUS = re.compile(r"\.status_code == (?:400|422)\b")
 
 
 def repair_known_mistakes(output: DapTaskOutput) -> None:
@@ -109,11 +110,14 @@ def repair_known_mistakes(output: DapTaskOutput) -> None:
 
     Trial 3 of 8 December: the template's last line app.mount(...) came back as
     @app.mount(...), like the routes above it, a syntax error that two corrections
-    did not see.
+    did not see. Trial 7: tests asserted 400 for input the request model refuses
+    with 422 (and the guide saying so did not help): refused input is either.
     """
     for file in output.files:
         if file.path == "backend/main.py":
             file.content = _MOUNT_AS_DECORATOR.sub(r"\1", file.content)
+        elif file.path.startswith("tests/"):
+            file.content = _REFUSED_STATUS.sub(".status_code in (400, 422)", file.content)
 
 
 def check_output(payload: DapTaskPayload, output: DapTaskOutput) -> None:
@@ -231,10 +235,14 @@ HINTS: list[tuple[str, str]] = [
     ('near ",": syntax error',
      "A comma where SQL does not take one. An UPDATE is written "
      '"UPDATE <table> SET <column> = ?, <column> = ? WHERE id = ?" (no VALUES, no comma '
-     "before WHERE); the last column of a CREATE TABLE has no comma after it."),
+     "before WHERE); the last column of a CREATE TABLE has no comma after it. Simpler: "
+     'an update_<thing> is just return update_row("<things>", <thing>_id, '
+     '{"<column>": <value>, ...}).'),
     ('near "VALUES": syntax error',
      "VALUES belongs to INSERT only. An UPDATE is written "
-     '"UPDATE <table> SET <column> = ?, <column> = ? WHERE id = ?".'),
+     '"UPDATE <table> SET <column> = ?, <column> = ? WHERE id = ?". Simpler: an '
+     'update_<thing> is just return update_row("<things>", <thing>_id, '
+     '{"<column>": <value>, ...}).'),
     (": syntax error",
      "Check the order of the SQL parts: SELECT ... FROM ... JOIN ... WHERE ... GROUP BY "
      "... ORDER BY ... LIMIT ..., and that every opened bracket and quote is closed."),
@@ -396,15 +404,15 @@ if missing:
              + ". Write list_/get_/add_/update_/delete_ for every table." + why)
 
 
-def call(name, *args):
+def call(name, *args, **kwargs):
     """Call a function of database.py; a broken business rule (ValueError) is allowed."""
     try:
-        return getattr(database, name)(*args)
+        return getattr(database, name)(*args, **kwargs)
     except (ValueError, sqlite3.IntegrityError):  # a rule or a constraint said no: fine
         return None
     except Exception as exc:
         traceback.print_exc()
-        shown = ", ".join(repr(a) for a in args)
+        shown = ", ".join([repr(a) for a in args] + [f"{k}={v!r}" for k, v in kwargs.items()])
         sys.exit(f"{name}({shown}) fails: {type(exc).__name__}: {exc}")
 
 
@@ -477,9 +485,14 @@ for table in tables:
         sys.exit(f"{get_}({record['id']}) does not find the record {add_} just added")
     # update_ with the values add_ accepted, every field given (trial 4 of 8 December:
     # its UPDATE ... VALUES SQL was never run, as its fields were optional).
-    fields = [p for p in list(inspect.signature(getattr(database, update_)).parameters.values())[1:]
-              if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-    call(update_, record["id"], *[sample(p, second) for p in fields])
+    parameters = list(inspect.signature(getattr(database, update_)).parameters.values())[1:]
+    fields = [p for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    by_name = {}
+    if any(p.kind is p.VAR_KEYWORD for p in parameters):
+        # update_student(student_id, **kwargs) (trial 7): the other fields go by name.
+        by_name = {p.name: value for p, value in zip(needed, values)
+                   if p.name not in {f.name for f in fields}}
+    call(update_, record["id"], *[sample(p, second) for p in fields], **by_name)
     if inspect.signature(getattr(database, list_)).parameters:
         needles = [str(v) for v in record.values()
                    if isinstance(v, str) and len(v.strip()) >= 3][:5]
@@ -643,7 +656,8 @@ def _defined_names(source: str) -> set[str]:
     return names
 
 
-HELPERS = {"connect", "execute", "fetch_all", "fetch_one", "search_rows"}  # backend/db.py
+HELPERS = {"connect", "execute", "fetch_all", "fetch_one", "search_rows",
+           "update_row"}  # backend/db.py
 
 
 def check_database_calls(main_source: str, database_source: str) -> str | None:

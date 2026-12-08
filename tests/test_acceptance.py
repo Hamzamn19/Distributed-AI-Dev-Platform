@@ -113,3 +113,10 @@ def add_item(item: ItemIn) -> dict:
     report = acceptance.run(make_app(tmp_path, **{"backend/main.py": main}), ["items"])
     creates = [c for c in report["checks"] if c["step"] == "create"]
     assert [c["result"] for c in creates] == ["pass"], creates
+
+def test_a_record_the_plan_names_in_the_singular_matches_its_plural_route(tmp_path):
+    # Trial 7 of 8 December: "Records: student" and /api/students failed "routes",
+    # and the repair task that followed had nothing it could fix.
+    report = acceptance.run(make_app(tmp_path), ["item"])
+    assert report["failed"] == 0, report["checks"]
+    assert "routes" not in results_by_step(report, "item")

@@ -121,6 +121,11 @@ except Exception as exc:
     add(None, "page", "fail", f"GET / -> {type(exc).__name__}: {exc}")
 call(None, "stats", "GET", "/api/stats", (200,))
 
+def plural(one):
+    if one.endswith("y") and not one.endswith(("ay", "ey", "oy", "uy")):
+        return one[:-1] + "ies"
+    return one + ("es" if one.endswith(("s", "x", "ch", "sh")) else "s")
+
 try:
     schema = client.get("/openapi.json").json()
 except Exception as exc:
@@ -132,8 +137,11 @@ found = [m.group(1) for p in paths if (m := re.fullmatch(r"/api/([a-z][a-z0-9_]*
          and m.group(1) != "stats" and "get" in paths[p]]
 record_names = list(found)  # the record loop below reuses the name "found" for a bool
 for name in expected:
-    if name not in found:
+    # The plan may name a record in the singular: "student" for /api/students (trial 7
+    # of 8 December, whose repair task then could not change anything right).
+    if name not in found and plural(name) not in found:
         add(name, "routes", "fail", f"no GET /api/{name} route for this record of the plan")
+expected |= {plural(name) for name in expected}
 
 
 def item_path(name):
@@ -162,11 +170,6 @@ def first_id(things):
     except Exception:
         return 1
 
-
-def plural(one):
-    if one.endswith("y") and not one.endswith(("ay", "ey", "oy", "uy")):
-        return one[:-1] + "ies"
-    return one + ("es" if one.endswith(("s", "x", "ch", "sh")) else "s")
 
 
 def value(name, part, realistic=False):

@@ -442,7 +442,7 @@ committed. The tasks then fill in their files there:
 workspace/<project_id>/
   backend/database.py   database task
   backend/main.py       backend task
-  backend/db.py         ready helpers: fetch_all, fetch_one, execute, search_rows; no agent writes it
+  backend/db.py         ready helpers: fetch_all, fetch_one, execute, search_rows, update_row; no agent writes it
   frontend/index.html   frontend task; HTML and JavaScript in one file
   frontend/lib.js       ready helpers: api, renderTable, formData, fillForm, showMessage, ...; no agent writes it
   frontend/style.css    ready; no agent writes it

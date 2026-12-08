@@ -35,7 +35,9 @@ GUIDE: dict[TaskType, str] = {
         "Write each list_<things> with the ready helper search_rows(\"<things>\", "
         "[<text columns>], search) of backend/db.py instead of building its SQL: "
         "searching a stored value finds it, a search that matches nothing answers an "
-        "empty list."
+        "empty list. Write each update_<thing>, after the checks of its rules, as return "
+        "update_row(\"<things>\", <thing>_id, {\"<field>\": <field>, ...}) instead of "
+        "building its UPDATE SQL."
     ),
     TaskType.BACKEND: (
         "Write the FastAPI routes under /api for every table of backend/database.py: list "
