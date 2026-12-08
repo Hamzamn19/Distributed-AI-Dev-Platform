@@ -578,3 +578,65 @@ def test_a_literal_route_after_a_parameterized_one_is_sent_back():
         '@app.get("/api/items/export.csv")\n@app.get("/api/items/{item_id}")\n') is None
     assert executor.check_route_order(
         '@app.get("/api/items/{item_id}")\n@app.post("/api/items/export.csv")\n') is None
+
+
+# ------------------------------------- mistakes of the bonsai-2:9b test of 8 December
+
+
+def test_a_patch_without_its_closing_line_is_still_applied(real_mode):
+    # The model wrote the right fix but no "=== END PATCH ===": it was read as JSON.
+    patch = LLMResponse(
+        text=("SUMMARY: import added\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+              f"{BROKEN_MAIN}=======\n{GOOD_MAIN}>>>>>>> REPLACE\n"),
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    real_mode(answer({"backend/main.py": BROKEN_MAIN}), patch)
+    result = executor.execute(payload())
+    assert result.files[0].content == GOOD_MAIN
+    assert "(patched backend/main.py)" in result.summary
+
+
+def test_code_without_file_blocks_gets_the_format_not_a_json_error():
+    # Code with { } in it was parsed as JSON: "Expecting property name ..." and
+    # "the model did not write: tests/test_app.py" told the model nothing.
+    code = 'SUMMARY: s\ndef f():\n    return {"a": 1}\n'
+    with pytest.raises(ValueError, match="has no '=== FILE: <path> ===' blocks") as error:
+        executor._read_answer(code, payload())
+    assert "Expecting" not in str(error.value)
+    patch_only = "SUMMARY: s\n<<<<<<< SEARCH\nx = 1\n=======\nx = 2\n>>>>>>> REPLACE\n"
+    with pytest.raises(ValueError, match="a PATCH needs a file you already wrote"):
+        executor._read_answer(patch_only, payload())
+
+
+def test_a_table_named_in_the_singular_keeps_its_plural_list_function():
+    # The table was "student" and list_students was rejected for list_student.
+    database = GOOD_DATABASE.replace(" items", " item")
+    assert "CREATE TABLE IF NOT EXISTS item (" in database
+    assert executor.verify(database_task(), output(backend__database_py=database)) is None
+    schema_only = database.split("\n\ndef list_items")[0] + "\n"
+    problem = executor.verify(database_task(), output(backend__database_py=schema_only))
+    assert "does not define these functions: list_items, get_item" in problem
+    assert "The table item is named in the singular" in problem
+
+
+def test_the_sql_mistakes_of_the_test_get_their_likely_cause():
+    assert "ORDER BY is written twice or too early" in executor.hint(
+        'sqlite3.OperationalError: near "ORDER": syntax error')
+    assert "SQLite has no REGEXP" in executor.hint(
+        "sqlite3.OperationalError: no such function: REGEXP")
+    assert "wildcard is _ (not ?)" in executor.hint(
+        "sqlite3.IntegrityError: CHECK constraint failed: student_number LIKE '?????????'")
+
+
+def test_the_same_answer_again_is_asked_as_a_whole_file(real_mode):
+    calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}),
+                      answer({"backend/main.py": BROKEN_MAIN}),
+                      answer({"backend/main.py": GOOD_MAIN}))
+    executor.execute(payload())
+    assert "PATCH blocks" in calls[1][-1]["content"]
+    assert "whole corrected file" in calls[2][-1]["content"]
+
+
+def test_a_task_sent_again_starts_with_more_variety(real_mode):
+    real_mode(answer({"backend/main.py": GOOD_MAIN}))
+    executor.execute(payload().model_copy(update={"previous_errors": ["still wrong"]}))
+    assert real_mode.temperatures == [executor.REPEAT_TEMPERATURE]

@@ -196,6 +196,18 @@ HINTS: list[tuple[str, str]] = [
      "In SQL the WHERE part comes before ORDER BY and LIMIT. Build the query as "
      'sql = "SELECT * FROM <table>", add " WHERE ..." only when there is a search, '
      'and add " ORDER BY ..." at the very end.'),
+    ('near "ORDER": syntax error',
+     "ORDER BY is written twice or too early. Start with "
+     'sql = "SELECT * FROM <table>" (no ORDER BY in it), add " WHERE ..." only when '
+     'there is a search, and add " ORDER BY ..." once, at the very end.'),
+    ("no such function: REGEXP",
+     "SQLite has no REGEXP. Keep CHECK constraints simple (IN (...), >= 0, length(...)) "
+     "and check formats such as digits or e-mail in the Python function: "
+     "raise ValueError(\"short message\") when the value is wrong."),
+    ("CHECK constraint failed",
+     "A row breaks a CHECK of its table: fix the sample data or the CHECK. In LIKE the "
+     "one-character wildcard is _ (not ?); better keep CHECK simple and check formats "
+     "such as digits in the Python function with ValueError."),
     (": syntax error",
      "Check the order of the SQL parts: SELECT ... FROM ... JOIN ... WHERE ... GROUP BY "
      "... ORDER BY ... LIMIT ..., and that every opened bracket and quote is closed."),
@@ -269,20 +281,46 @@ def singular(name):
     return name[:-1] if name.endswith("s") else name
 
 
+def plural(name):
+    if name.endswith("y") and not name.endswith(("ay", "ey", "oy", "uy")):
+        return name[:-1] + "ies"
+    if name.endswith(("s", "x", "ch", "sh")):
+        return name + "es"
+    return name + "s"
+
+
 with sqlite3.connect(db.DB_PATH) as connection:
     tables = [row[0] for row in connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
 if not tables:
     sys.exit("init_db() creates no table")
-missing = []
+# The functions of a table: list_ takes the plural, the others the singular. A table
+# named in the singular (student) is common, so both spellings are accepted
+# (test of 8 December: list_students was rejected because the table was "student").
+names, missing, singular_tables = {}, [], []
 for table in tables:
-    one = singular(table)
-    for name in (f"list_{table}", f"get_{one}", f"add_{one}", f"update_{one}", f"delete_{one}"):
-        if not callable(getattr(database, name, None)):
-            missing.append(name)
+    one, many = singular(table), plural(singular(table))
+    found = {}
+    for action, spellings in (("list", (many, table, one)), ("get", (one, table)),
+                              ("add", (one, table)), ("update", (one, table)),
+                              ("delete", (one, table))):
+        options = [f"{action}_{spelling}" for spelling in dict.fromkeys(spellings)]
+        hit = next((name for name in options if callable(getattr(database, name, None))), None)
+        if hit:
+            found[action] = hit
+        else:
+            missing.append(options[0])
+            if table == one:
+                singular_tables.append(table)
+    names[table] = found
 if missing:
+    why = ""
+    if singular_tables:
+        shown = ", ".join(dict.fromkeys(singular_tables))
+        why = (f" The table {shown} is named in the singular; name tables in the plural "
+               f"(for example {plural(singular_tables[0])}) and keep the function names.")
     sys.exit("backend/database.py does not define these functions: " + ", ".join(missing)
-             + ". Write list_/get_/add_/update_/delete_ for every table.")
+             + ". Write list_/get_/add_/update_/delete_ for every table." + why)
 
 
 def call(name, *args):
@@ -314,47 +352,48 @@ def sample(parameter):
 
 
 for table in tables:
-    one = singular(table)
-    rows = call(f"list_{table}")
+    list_, get_, add_, delete_ = (names[table][action]
+                                  for action in ("list", "get", "add", "delete"))
+    rows = call(list_)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        sys.exit(f"list_{table}() must answer a list of dicts, not {rows!r:.80}")
-    if inspect.signature(getattr(database, f"list_{table}")).parameters:
-        call(f"list_{table}", "a")
-    add = getattr(database, f"add_{one}")
+        sys.exit(f"{list_}() must answer a list of dicts, not {rows!r:.80}")
+    if inspect.signature(getattr(database, list_)).parameters:
+        call(list_, "a")
+    add = getattr(database, add_)
     needed = [p for p in inspect.signature(add).parameters.values()
               if p.default is inspect.Parameter.empty
               and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     values = [sample(p) for p in needed]
-    record = call(f"add_{one}", *values)
+    record = call(add_, *values)
     if record is None:
-        sys.exit(f"add_{one}(...) answered None without an error: it must answer the new "
+        sys.exit(f"{add_}(...) answered None without an error: it must answer the new "
                  "record (a rule that says no raises ValueError)")
     if not isinstance(record, dict) or "id" not in record:
-        sys.exit(f"add_{one}(...) must answer the new record as a dict with its id, "
+        sys.exit(f"{add_}(...) must answer the new record as a dict with its id, "
                  f"not {record!r:.80}. execute() answers the new id of an INSERT.")
-    if not isinstance(call(f"get_{one}", record["id"]), dict):
-        sys.exit(f"get_{one}({record['id']}) does not find the record add_{one} just added")
-    if inspect.signature(getattr(database, f"list_{table}")).parameters:
+    if not isinstance(call(get_, record["id"]), dict):
+        sys.exit(f"{get_}({record['id']}) does not find the record {add_} just added")
+    if inspect.signature(getattr(database, list_)).parameters:
         needles = [str(v) for v in record.values()
                    if isinstance(v, str) and len(v.strip()) >= 3][:5]
         if needles:
             found = False
             for needle in needles:
-                hits = call(f"list_{table}", needle)
+                hits = call(list_, needle)
                 if any(isinstance(r, dict) and r.get("id") == record["id"]
                        for r in hits or []):
                     found = True
                     break
             if not found:
-                sys.exit(f"list_{table}(...) does not find the record add_{one} just added "
+                sys.exit(f"{list_}(...) does not find the record {add_} just added "
                          f"(tried {needles!r}): the search must really filter a text column, "
                          "for example sql += ' WHERE <text column> LIKE ?' with "
                          "(f'%{search}%',).")
-        misses = call(f"list_{table}", "zzqxjv77")
+        misses = call(list_, "zzqxjv77")
         if any(isinstance(r, dict) and r.get("id") == record["id"] for r in misses or []):
             sys.exit("list_<things>(search) ignores the search: a search that matches "
                      "nothing must answer an empty list, not every record.")
-    call(f"delete_{one}", record["id"])
+    call(delete_, record["id"])
 '''
 
 # database.py, schema stage: the tables exist and init_db() can run twice. The five
@@ -791,7 +830,25 @@ def _read_answer(text: str, payload: DapTaskPayload) -> DapTaskOutput:
     if "=== FILE:" in text:
         raise ValueError("a FILE block has no '=== END FILE ===' line (the answer may be "
                          "cut off): write every file completely and close each block")
-    data = _extract_json(text)
+    if "<<<<<<< SEARCH" in text or "=== PATCH:" in text:
+        # A patch that could not be applied (no file to patch yet, or no
+        # "=== PATCH: <path> ===" line above it): say what to write instead.
+        raise ValueError(
+            "the answer has no '=== FILE: <path> ===' blocks: a PATCH needs a file you "
+            "already wrote and a '=== PATCH: <path> ===' line above each SEARCH part. "
+            f"Write the whole file instead: {prompts.FILE_START.format(path='<path>')} ... "
+            f"{prompts.FILE_END}")
+    # The older JSON shape. A JSON parse error means nothing to the model (code with
+    # { } inside is not JSON), so it gets the expected format instead.
+    try:
+        data = _extract_json(text)
+    except ValueError:  # json.JSONDecodeError too
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+        raise ValueError(
+            "the answer has no '=== FILE: <path> ===' blocks: answer with the SUMMARY "
+            f"line and one {prompts.FILE_START.format(path='<path>')} ... {prompts.FILE_END} "
+            "block per file")
     files = [GeneratedFile(path=str(f.get("path", "")),
                            content=clean_content(str(f.get("content", ""))))
              for f in data.get("files", []) if isinstance(f, dict)]
@@ -803,8 +860,12 @@ REJECTED_DIR = Path(tempfile.gettempdir()) / "dap-rejected"
 # A correction can come as a patch instead of whole files: only the lines that
 # change are written again, so a small model does not rebuild a 500-line file
 # for a one-line bug (search/replace beats complete rewrites and diffs).
+# The closing "=== END PATCH ===" line is optional: small models often leave it out
+# (test of 8 December), and the block then ends at the next PATCH block or at the
+# end of the answer, as the closing ">>>>>>> REPLACE" line already may (_hunks).
 _PATCH_BLOCK = re.compile(
-    r"^=== PATCH: *(?P<path>[^\s=]+) *===[ \t]*\r?\n(?P<body>.*?)^=== END PATCH ===",
+    r"^=== PATCH: *(?P<path>[^\s=]+) *===[ \t]*\r?\n(?P<body>.*?)"
+    r"(?:^=== END PATCH ===|(?=^=== PATCH:)|\Z)",
     re.DOTALL | re.MULTILINE)
 _SEARCH_START = re.compile(r"^<<<<<<< SEARCH[ \t]*\r?\n", re.MULTILINE)
 _SEARCH_SPLIT = re.compile(r"^=======[ \t]*\r?\n", re.MULTILINE)
@@ -1095,9 +1156,13 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         if cancel_requested():
             raise TaskCanceled("cancelled by the user")
         # plain text blocks; RuntimeError: model down — streamed, so the master's
-        # /projects/{id}/live endpoint shows the model writing live (Sprint 4)
+        # /projects/{id}/live endpoint shows the model writing live (Sprint 4).
+        # A task the master sends again (previous_errors) starts with more variety:
+        # at the usual temperature the model gives the very same first answer that
+        # failed before (test of 8 December: three tries, three identical answers).
+        varied = repeated or (round_number == 0 and bool(payload.previous_errors))
         answer = ((chat(messages, json_mode=False, temperature=REPEAT_TEMPERATURE,
-                        on_chunk=_live_report(round_number, payload.type.value)) if repeated
+                        on_chunk=_live_report(round_number, payload.type.value)) if varied
                   else chat(messages, json_mode=False,
                             on_chunk=_live_report(round_number, payload.type.value))))
         prompt_tokens += answer.prompt_tokens
@@ -1181,6 +1246,9 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                        round_number + 1, problem, _keep_rejected(payload, round_number, answer.text))
         repeated = answer.text.strip() == previous
         previous = answer.text.strip()
+        if repeated:
+            # The same patch again will not apply better: ask for the whole file.
+            format_hint = WHOLE_FILE_FORMAT
         cause = hint(problem)
         same = ("\nYour answer was exactly the same as your previous one, so the problem is "
                 "still there: change the failing line." if repeated else "")

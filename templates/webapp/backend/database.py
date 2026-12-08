@@ -12,9 +12,13 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
 - init_db() creates every table with CREATE TABLE IF NOT EXISTS and may run any number
   of times: sample data only when the table is empty (or INSERT OR IGNORE).
   Add 3 to 5 realistic sample records per table, so the app is not empty at first start.
+- Name every table in the plural (<things>, for example students, loans): the functions
+  below take their names from it.
 - Every table has an INTEGER PRIMARY KEY AUTOINCREMENT column named "id"; links between
   tables are <thing>_id INTEGER REFERENCES <things>(id); use NOT NULL, UNIQUE, CHECK
   and DEFAULT where the requirement implies them; dates as ISO text (YYYY-MM-DD).
+- Keep CHECK simple: IN (...), >= 0, BETWEEN, length(...). SQLite has no REGEXP; check
+  formats such as "only digits" or an e-mail in the Python function with ValueError.
 - For EVERY table write all five functions, with exactly these names:
       list_<things>(search: str | None = None) -> list[dict]   newest first; search filters text columns
       get_<thing>(<thing>_id: int) -> dict | None
