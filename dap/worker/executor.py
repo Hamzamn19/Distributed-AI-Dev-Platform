@@ -263,8 +263,9 @@ HINTS: list[tuple[str, str]] = [
      "client.get(...)/post(...) answers a Response, not the data: read its body with "
      ".json(), for example rows = client.get(\"/api/<things>\").json(), then len(rows)."),
     ("assert 404 ==",
-     "The test asks for a record by a fixed id (for example /api/<things>/1) that does "
-     "not exist: create the record in the test and use the \"id\" of the create answer."),
+     "The test asks for a record by an id that does not exist (a fixed /api/<things>/1, "
+     "or a number or code field used as the id): create the record in the test and use "
+     "the \"id\" of the create answer: new_id = response.json()[\"id\"]."),
     ("fixture 'client' not found",
      "Keep the ready lines above '--- write below this line ---' of tests/test_app.py: they "
      "give the `client`; tests/conftest.py is ready and must not be written."),
@@ -1341,6 +1342,10 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
     last_good: DapTaskOutput | None = None
     last_good_text = ""
     last_text = ""
+    # The last answer whose only fault is failing tests: kept when a later correction
+    # breaks the file (trial 8 of 8 December: 12 of 16 tests passed, then an unusable
+    # patch, and the whole group was thrown away).
+    partial: tuple[DapTaskOutput, str] | None = None
     rounds = (FIX_ROUNDS_HARD if payload.type in (TaskType.DATABASE, TaskType.TESTING)
               else FIX_ROUNDS)
     for round_number in range(1 + rounds):
@@ -1433,6 +1438,8 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                     problem = str(inner)
         if output is not None:
             last_output = output
+            if problem.startswith(TESTS_FAIL):
+                partial = (output, problem)
         last_text = answer.text
         last_round = round_number == rounds
         if not problem or (problem.startswith(TESTS_FAIL)
@@ -1463,6 +1470,13 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                        f"You may change only {', '.join(payload.target_files)}. "
                        f"{format_hint}",
         }]
+    if partial is not None and not problem.startswith(TESTS_FAIL):
+        kept, kept_problem = partial
+        kept.prompt_tokens, kept.completion_tokens = prompt_tokens, completion_tokens
+        kept.duration_ms = duration_ms
+        kept.summary += (f" (an earlier answer kept: "
+                         f"{kept_problem.splitlines()[0][len(TESTS_FAIL) + 2:]})")
+        return kept
     if accept_partial and last_good is not None and problem.startswith(TESTS_FAIL):
         # Only a failing test is kept (it states a requirement the app may break):
         # a file that does not run is never accepted.

@@ -17,10 +17,10 @@ Rules every agent follows:
   Refused input answers 400 (a rule of database.py) or 422 (a Field limit of the
   request model): assert response.status_code in (400, 422).
 - Use only routes and fields that backend/main.py really has.
-- Each test creates the data it needs; tests must not depend on each other's order.
-  All tests share one database that starts with the sample records of init_db(): a
-  unique value (a number, a code, an e-mail) is one the sample data does not use and
-  different in every test (for example 900000001, 900000002, ...).
+- Each test creates the data it needs. Every test starts with a fresh database that
+  holds only the sample records of init_db(): a unique value (a number, a code, an
+  e-mail) is one the sample data does not use (for example 900000001), and a test
+  reads the id of the record it created instead of guessing one.
 """
 
 from fastapi.testclient import TestClient

@@ -73,10 +73,10 @@ GUIDE: dict[TaskType, str] = {
         "Use only the routes and fields that backend/main.py really has. When a test "
         "needs an existing record, create it with values that satisfy the rules, and "
         "never read ['id'] of an answer that may be a 400: check the status first (or "
-        "pytest.skip when the setup is refused). init_db() adds sample records and all "
-        "tests share one database: a unique value (a number, a code, an e-mail) must be "
-        "one the sample data does not use, and different in every test (for example "
-        "900000001, 900000002, ...)."
+        "pytest.skip when the setup is refused). Every test starts with a fresh database "
+        "holding only the sample records of init_db(): a unique value (a number, a code, "
+        "an e-mail) must be one the sample data does not use (for example 900000001), "
+        "and a test uses the id of the record it created, never a guessed one."
     ),
     TaskType.REVISION: (
         "The application is already built and works. A follow-up request from the user "

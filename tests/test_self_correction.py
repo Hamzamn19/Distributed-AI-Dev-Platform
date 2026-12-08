@@ -920,3 +920,18 @@ def test_tests_that_expect_one_status_for_refused_input_accept_both():
     assert tests.files[0].content == ("assert r.status_code in (400, 422)\n"
                                       "assert r.status_code in (400, 422)\n"
                                       "assert r.status_code == 201\n")
+
+def test_an_earlier_answer_with_some_failing_tests_is_kept_when_later_ones_break(real_mode):
+    # Trial 8 of 8 December: 12 of 16 tests passed, the corrections were unusable
+    # patches, and the whole group (then the task) was thrown away.
+    tests = MOCK_FILES["tests/test_app.py"] + FAILING_TEST
+    unusable = LLMResponse(
+        text=("SUMMARY: p\n=== PATCH: tests/test_app.py ===\n<<<<<<< SEARCH\n"
+              "not in the file at all\n=======\nx = 1\n>>>>>>> REPLACE\n=== END PATCH ===\n"),
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    rounds = executor.FIX_ROUNDS_HARD
+    groups = len(executor.prompts.TESTING_GROUPS)
+    real_mode(*([answer({"tests/test_app.py": tests})] + [unusable] * rounds) * groups)
+    result = executor.execute(make_testing_payload())
+    assert result.files[0].content == tests
+    assert result.summary == f"testing task: {groups} of {groups} groups of tests written"
