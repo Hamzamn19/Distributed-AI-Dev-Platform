@@ -12,9 +12,11 @@
     connect()                                a connection (foreign keys on), for several
                                              statements in one transaction (init_db)
 
-The tests point DB_PATH at a file of their own before the app starts.
+The tests point DB_PATH at a file of their own before the app starts. SQL may use
+REGEXP (value REGEXP 'pattern'); a CREATE TABLE missing its last ")" is completed.
 """
 
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -22,10 +24,16 @@ from pathlib import Path
 DB_PATH = Path(__file__).resolve().parent.parent / "app.db"
 
 
+def _regexp(pattern: str, value: object) -> bool:
+    return value is not None and re.search(pattern, str(value)) is not None
+
+
 def connect() -> sqlite3.Connection:
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    # SQLite has no REGEXP of its own; models write CHECK (phone REGEXP '^[0-9]+$').
+    connection.create_function("REGEXP", 2, _regexp, deterministic=True)
     return connection
 
 
@@ -41,6 +49,10 @@ def fetch_one(sql: str, params: tuple = ()) -> dict | None:
 
 
 def execute(sql: str, params: tuple = ()) -> int:
+    if isinstance(sql, str) and sql.lstrip().upper().startswith("CREATE TABLE"):
+        # The closing bracket of the column list is the most often forgotten one
+        # ("incomplete input"); a missing one is added here.
+        sql += ")" * max(0, sql.count("(") - sql.count(")"))
     with closing(connect()) as connection, connection:  # commit, then close
         cursor = connection.execute(sql, params)
         return cursor.lastrowid if sql.lstrip().upper().startswith("INSERT") else cursor.rowcount

@@ -69,3 +69,20 @@ def test_computed_values_and_stats_keys_are_kept_and_given_to_the_cards_that_use
     assert "average = 0.4" not in cards["Backend: CRUD routes for every record"]
     tests = cards["testing"]
     assert "final >= 45" in tests and "total_students" in tests and "average = 0.4" in tests
+
+def test_the_records_line_comes_from_the_brief_when_the_area_descriptions_lack_it():
+    # Trial 11 of 9 December: the fallback cards had no "Records: ..." line.
+    from dap.shared.enums import TaskType
+    from dap.shared.schemas import TaskCreate
+
+    brief = plan.normalize_brief({"records": [{"name": "work_orders"}, {"name": "technicians"}]})
+    base = [TaskCreate(id=kind.value, title=kind.value, description="d", type=kind)
+            for kind in (TaskType.DATABASE, TaskType.BACKEND, TaskType.FRONTEND,
+                         TaskType.TESTING)]
+    for card in plan.expand(base, brief):
+        assert card.description.count("This task covers all of them") == 1
+        assert "Records: work_orders, technicians." in card.description
+    covered = [task.model_copy(update={"description": "d\nRecords: a, b. This task covers "
+                                                      "all of them."}) for task in base]
+    for card in plan.expand(covered, brief):
+        assert card.description.count("This task covers all of them") == 1

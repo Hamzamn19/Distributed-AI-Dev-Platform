@@ -200,9 +200,18 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
     ids = {name: str(uuid.uuid4()) for name in (
         "db_schema", "db_logic", "be_routes", "be_actions", "fe_page", "fe_actions", "tests")}
 
+    # The records line the worker splits the schema by and the acceptance check reads.
+    # The decomposer adds it from its own answer; when that answer was unusable and
+    # the fallback cards were used, the records of the brief give it (trial 11 of 9
+    # December: no line, so both tables were written in one long answer).
+    covers = (f"\nRecords: {', '.join(records_of(brief))}. This task covers all of them."
+              if records_of(brief) else "")
+
     def card(key: str, kind: TaskType, title: str, description: str,
              depends: list[str], files: list[str], acceptance: list[str],
              stage: str | None = None) -> TaskCreate:
+        if covers and "This task covers all of them" not in description:
+            description += covers
         return TaskCreate(id=ids[key], title=title, description=description,
                           type=kind, depends_on=[ids[d] for d in depends],
                           target_files=files, acceptance=acceptance, stage=stage)

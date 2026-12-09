@@ -963,3 +963,21 @@ def test_a_search_part_without_its_separator_asks_for_the_whole_file(real_mode):
     executor.execute(payload())
     assert "has no ======= line" in calls[2][-1]["content"]
     assert "whole corrected file" in calls[2][-1]["content"]
+
+def test_db_completes_a_create_table_and_knows_regexp(tmp_path, monkeypatch):
+    # Trial 11 of 9 December: the last ")" of CREATE TABLE was missing again
+    # ("incomplete input"), and a CHECK used REGEXP, which SQLite does not have.
+    import importlib.util
+    import shutil
+    import sqlite3
+
+    copy = shutil.copy(executor.prompts.TEMPLATE_DIR / "backend" / "db.py", tmp_path / "db.py")
+    spec = importlib.util.spec_from_file_location("template_db", copy)
+    db = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(db)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "app.db")
+    db.execute("CREATE TABLE IF NOT EXISTS technicians (id INTEGER PRIMARY KEY, "
+               "phone TEXT CHECK (length(phone) = 10 AND phone REGEXP '^[0-9]+$')")
+    assert db.execute("INSERT INTO technicians (phone) VALUES (?)", ("0123456789",)) == 1
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("INSERT INTO technicians (phone) VALUES (?)", ("01234abcde",))
