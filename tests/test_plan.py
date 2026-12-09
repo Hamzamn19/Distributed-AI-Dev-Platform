@@ -45,11 +45,12 @@ def test_computed_values_and_stats_keys_are_kept_and_given_to_the_cards_that_use
         "records": [{"name": "students", "fields": ["full_name", "midterm", "final"]}],
         "rules": ["final >= 45 to pass"],
         "computed": ["average = 0.4 * midterm + 0.6 * final"],
-        "stats": ["Total Students", "class_average", "class_average", ""],
+        "stats": ["Total Students: every student", "class_average", "class_average: again", ""],
     })
     assert brief["computed"] == ["average = 0.4 * midterm + 0.6 * final"]
-    assert brief["stats"] == ["total_students", "class_average"]
-    assert "Stats: total_students; class_average" in plan.brief_text(brief)
+    assert brief["stats"] == ["total_students: every student", "class_average"]
+    assert plan.stat_keys(brief) == ["total_students", "class_average"]
+    assert "Stats: total_students: every student; class_average" in plan.brief_text(brief)
     assert plan.normalize_brief({})["computed"] == plan.normalize_brief({})["stats"] == []
 
     base = [TaskCreate(id=kind.value, title=kind.value, description="d", type=kind)
@@ -60,7 +61,7 @@ def test_computed_values_and_stats_keys_are_kept_and_given_to_the_cards_that_use
     logic = cards["Database: CRUD and business-rule functions"]
     page = cards["Frontend: layout, dashboard and record sections"]
     assert "never table columns" in schema and "average = 0.4" in schema
-    assert "exactly these keys: total_students, class_average." in logic
+    assert "exactly these keys: total_students: every student; class_average." in logic
     assert "GET /api/stats answers exactly these keys" in cards[
         "Backend: action routes, validation and stats"]
     assert '<span id="stat-<key>">): total_students, class_average.' in page

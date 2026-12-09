@@ -32,18 +32,21 @@ Read the requirement and write a short brief of it, in JSON only:
   "records": [{"name": "plural_snake_case_table", "fields": ["field_name", "..."]}],
   "rules": ["one limit, state or check of the requirement"],
   "actions": ["one operation beyond list/create/get/update/delete, e.g. borrow an item"],
-  "computed": ["field_name = how it is computed from the stored fields"],
-  "stats": ["snake_case_key"],
+  "computed": ["record.field_name = how it is computed from that record's own fields"],
+  "stats": ["snake_case_key: what it counts or adds up"],
   "assumptions": ["one thing the requirement leaves open, decided simply"]
 }
 
 Rules:
 - records: every kind of record (the nouns of the requirement), with the fields it
   gives them; at most 8 records. A value computed from other fields is not a field.
-- computed: every value the requirement derives from stored fields (a total, an
-  average, a state such as pass/fail), as "name = formula"; at most 6.
-- stats: the keys of the dashboard counts and totals (GET /api/stats), for example
-  total_students, class_average; at most 6.
+- computed: a value of ONE record derived from its own fields, for example
+  "students.average = 0.4 * midterm + 0.6 * final" or "loans.overdue = open and
+  due_date before today"; at most 6. Counts and sums over many records are stats.
+- stats: the dashboard counts and totals (GET /api/stats), as "key: what it counts",
+  for example "open_orders: work orders whose status is not done"; at most 6.
+- actions: also every change of state the requirement names (start, complete,
+  return, assign, ...).
 - rules: at most 12; actions: at most 10; assumptions: at most 5.
 - Keep names in English, short and snake_case where they are code names.
 - Answer with the JSON object only, no text around it."""
@@ -79,6 +82,22 @@ def _text_list(value: object, limit: int) -> list[str]:
     return out[:limit]
 
 
+def _stats(value: object) -> list[str]:
+    """The dashboard keys as "key: what it counts" (or just "key"), keys snake_case."""
+    out, keys = [], set()
+    for text in _text_list(value, 6):
+        key, _, meaning = text.partition(":")
+        key = re.sub(r"[^a-z0-9_]+", "_", key.lower()).strip("_")
+        if key and key not in keys:
+            keys.add(key)
+            out.append(f"{key}: {meaning.strip()}" if meaning.strip() else key)
+    return out
+
+
+def stat_keys(brief: dict) -> list[str]:
+    return [text.partition(":")[0] for text in brief.get("stats") or []]
+
+
 def normalize_brief(data: object) -> dict:
     """A brief with only the known keys, every list bounded; never raises."""
     if not isinstance(data, dict):
@@ -102,9 +121,7 @@ def normalize_brief(data: object) -> dict:
         "rules": _text_list(data.get("rules"), 12),
         "actions": _text_list(data.get("actions"), 10),
         "computed": _text_list(data.get("computed"), 6),
-        "stats": list(dict.fromkeys(
-            key for key in (re.sub(r"[^a-z0-9_]+", "_", text.lower()).strip("_")
-                            for text in _text_list(data.get("stats"), 6)) if key)),
+        "stats": _stats(data.get("stats")),
         "assumptions": _text_list(data.get("assumptions"), 5),
     }
 
@@ -175,10 +192,10 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
                                  "them to each record)", "computed")
     computed = _shared(brief, "Computed values in every record", "computed")
     stats_db = _shared(brief, "One function for the dashboard answers a dict with exactly "
-                              "these keys", "stats", ", ")
-    stats = _shared(brief, "GET /api/stats answers exactly these keys", "stats", ", ")
-    stats_page = _shared(brief, "Dashboard cards, one per key of GET /api/stats "
-                                "(<span id=\"stat-<key>\">)", "stats", ", ")
+                              "these keys", "stats")
+    stats = _shared(brief, "GET /api/stats answers exactly these keys", "stats")
+    stats_page = _shared({"keys": stat_keys(brief)}, "Dashboard cards, one per key of "
+                         "GET /api/stats (<span id=\"stat-<key>\">)", "keys", ", ")
 
     ids = {name: str(uuid.uuid4()) for name in (
         "db_schema", "db_logic", "be_routes", "be_actions", "fe_page", "fe_actions", "tests")}
