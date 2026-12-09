@@ -1585,9 +1585,11 @@ def _hunks(body: str) -> list[tuple[str, str]]:
             new = new[:closing.start()]
         old = part[:split.start()]
         if old.strip() == new.strip():
+            # Trial 2 of 8 December: the same wording as _read_patches' whole-file check
+            # so both paths send the model to write the whole corrected file.
             raise ValueError(
-                "a SEARCH part and its REPLACE lines are identical: that patch changes "
-                "nothing. Write the lines as they must be AFTER the fix.")
+                "your PATCH changes nothing: the new lines are the same as the SEARCH "
+                "lines. Change the line that causes the problem")
         hunks.append((old, new))
     return hunks
 

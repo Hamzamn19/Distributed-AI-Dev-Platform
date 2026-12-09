@@ -286,13 +286,16 @@ for name in found:
         outcome, response = call(name, "list", "GET", base, (200,))
         continue
     outcome, response = call(name, "list", "GET", base, (200,))
-    if outcome == "pass" and not isinstance(response.json(), list):
-        answer = response.json()
-        shape = (f"an object with the keys {sorted(answer)}" if isinstance(answer, dict)
-                 else type(answer).__name__)
-        result["checks"][-1].update(result="fail", detail=(
-            f"GET {base} answers {shape}, not a list: in backend/main.py the route must "
-            f"return the list itself (return database.list_{name}(search)), not wrap it"))
+    if outcome == "pass":
+        answer = as_json(response)
+        if not isinstance(answer, list):
+            # A wrapper object instead of the list itself: in backend/main.py the route
+            # must return the list itself (return database.list_<things>(search)).
+            shape = (f"an object with the keys {sorted(answer)}" if isinstance(answer, dict)
+                     else type(answer).__name__)
+            result["checks"][-1].update(result="fail", detail=(
+                f"GET {base} answers {shape}, not a list: in backend/main.py the route must "
+                f"return the list itself (return database.list_{name}(search)), not wrap it"))
     call(name, "search", "GET", f"{base}?search=a", (200,))
     if "post" not in paths.get(base, {}):
         add(name, "create", "fail", f"no POST {base} route")

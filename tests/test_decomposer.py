@@ -149,6 +149,11 @@ def test_every_description_names_all_records(monkeypatch):
 def test_descriptions_stay_as_they_are_without_records(monkeypatch):
     text = json.dumps({"tasks": decomposer.FALLBACK_TASKS})
     monkeypatch.setattr(decomposer, "chat", lambda *a, **k: _answer(text))
+    # The reflection brief is mocked too: the LLM mock carries "records" on purpose
+    # (contract section 8, the mock flow exercises the Records line), so the
+    # fallback descriptions stay free of it only when the brief has none.
+    monkeypatch.setattr("dap.master.core.plan.reflect",
+                        lambda text: {"goal": text.strip(), "records": [], "rules": []})
     tasks = decomposer.decompose(REQUIREMENT)
     assert "Records:" not in " ".join(t.description for t in tasks)
 
