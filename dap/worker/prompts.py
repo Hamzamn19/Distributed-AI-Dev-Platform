@@ -48,6 +48,9 @@ GUIDE: dict[TaskType, str] = {
         "pydantic Field limits. Every CHECK constraint or allowed value of database.py (for "
         "example CHECK (status IN ('open', 'paid'))) must also be validated in the pydantic "
         "model (Literal[...] or the same values), so a bad value answers 400, never a 500. "
+        "Add a limit only where the requirement or database.py states it: no pattern or "
+        "format of your own for phone numbers, codes or names (a made-up format refuses "
+        "the values real users type). "
         "Call only functions that backend/database.py really defines, with their exact "
         "parameters."
     ),

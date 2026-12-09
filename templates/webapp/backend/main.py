@@ -18,7 +18,8 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
   plus one route per action of the requirement, for example POST /api/<things>/{id}/complete,
   and GET /api/stats answering counts for the dashboard, for example {"<things>": 12}.
 - Request bodies are pydantic models with Field(...) limits (min_length, ge, le) and
-  sensible defaults; one <Thing>In model per table is used for POST and PUT.
+  sensible defaults; one <Thing>In model per table is used for POST and PUT. Only the
+  limits the requirement states: no pattern of your own (a phone number stays plain text).
 - Every CHECK or allowed value of database.py (for example status IN ('open', 'paid'))
   is validated in the pydantic model too (Literal[...] or the same values): a value the
   database would refuse must answer 400, never reach SQLite (that is a 500).

@@ -172,6 +172,40 @@ def first_id(things):
 
 
 
+_PIECE = re.compile(r"(\\d|\\w|\[[^\]]+\]|\\.|[^\\\[\](){}|*+?^$.])"
+                    r"(\{(\d+)(?:,(\d*))?\}|\+|\*|\?)?")
+
+
+def from_pattern(pattern):
+    r"""A text that fits a simple pattern such as ^\d{3}-\d{4}$ or ^[A-Z]{2}\d+$.
+
+    Trial 15 of 9 December: the backend gave the phone number a format of its own,
+    and every made-up value was refused. None when the pattern is not that simple
+    (alternatives, groups): the other values are tried then.
+    """
+    body = pattern.removeprefix("^").removesuffix("$")
+    text, position = "", 0
+    while position < len(body):
+        match = _PIECE.match(body, position)
+        if not match:
+            return None
+        atom, quantifier, low = match.group(1), match.group(2), match.group(3)
+        count = int(low) if low else (0 if quantifier in ("*", "?") else 1)
+        if atom == r"\d":
+            sample = "7"
+        elif atom == r"\w":
+            sample = "a"
+        elif atom.startswith("["):
+            inside = atom[1:-1]
+            sample = ("7" if "0-9" in inside or r"\d" in inside else
+                      "A" if "A-Z" in inside else "a" if "a-z" in inside else inside[:1])
+        else:
+            sample = atom[-1]  # a literal, or an escaped one such as \.
+        text += sample * count
+        position = match.end()
+    return text if re.search(pattern, text) else None
+
+
 def value(name, part, realistic=False):
     """A value the request model accepts. realistic: the second try, for a create
     that a rule refused (trial 6 of 8 December: "Student number must be exactly 9
@@ -188,6 +222,9 @@ def value(name, part, realistic=False):
                    if c.strip().strip("^$")] if re.fullmatch(r"\^?\([^)]+\)\$?", pattern) else []
         if choices:
             return choices[0]
+        made = from_pattern(pattern)
+        if made is not None:
+            return made
     if "default" in part and part["default"] is not None:
         return part["default"]
     if kind in ("integer", "number"):

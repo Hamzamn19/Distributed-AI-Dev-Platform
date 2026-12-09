@@ -120,3 +120,26 @@ def test_a_record_the_plan_names_in_the_singular_matches_its_plural_route(tmp_pa
     report = acceptance.run(make_app(tmp_path), ["item"])
     assert report["failed"] == 0, report["checks"]
     assert "routes" not in results_by_step(report, "item")
+
+def test_a_field_with_a_pattern_gets_a_value_that_fits_it(tmp_path):
+    # Trial 15 of 9 December: the backend gave the phone number the pattern
+    # ^\d{3}-\d{4}$, and every made-up value was refused with 422.
+    main = APP_HEAD + r"""
+class ItemIn(BaseModel):
+    name: str
+    phone: str = Field(pattern=r"^\d{3}-\d{4}$")
+    code: str = Field(pattern=r"^[A-Z]{2}\d+$")
+
+
+@app.get("/api/items")
+def list_items(search: str | None = None) -> list[dict]:
+    return database.list_items(search)
+
+
+@app.post("/api/items", status_code=201)
+def add_item(item: ItemIn) -> dict:
+    return database.add_item(item.name)
+""" + APP_TAIL
+    main = main.replace("from pydantic import BaseModel", "from pydantic import BaseModel, Field")
+    report = acceptance.run(make_app(tmp_path, **{"backend/main.py": main}), ["items"])
+    assert results_by_step(report, "items")["create"] == "pass", report["checks"]
