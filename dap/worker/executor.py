@@ -335,6 +335,72 @@ TESTS_TIMEOUT_SEC = 120
 TESTS_FAIL = "Some generated tests fail"
 
 
+# A group of tests: at most this many new tests, one correction, then the new tests
+# that still fail are dropped (Shopping List of 9 December: 16 tests in a group that
+# asked for 4, three corrections per group, nine minutes for the tests alone).
+MAX_NEW_TESTS = 5
+TEST_FIX_ROUNDS = 1
+_TEST_START = re.compile(r"^def (test_\w+)\s*\(")
+_FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) tests/test_app\.py::(test_\w+)", re.MULTILINE)
+
+
+def _test_blocks(content: str) -> list[tuple[str, int, int]]:
+    """(name, first line, end line) of every top-level test function, decorators included."""
+    lines = content.splitlines(keepends=True)
+    blocks = []
+    for index, line in enumerate(lines):
+        match = _TEST_START.match(line)
+        if not match:
+            continue
+        start = index
+        while start > 0 and lines[start - 1].startswith("@"):
+            start -= 1
+        end = index + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t"):
+            end += 1
+        blocks.append((match.group(1), start, end))
+    return blocks
+
+
+def drop_tests(content: str, names: set[str]) -> str:
+    """The test file without the named test functions."""
+    lines = content.splitlines(keepends=True)
+    gone = {i for name, start, end in _test_blocks(content) if name in names
+            for i in range(start, end)}
+    return "".join(line for i, line in enumerate(lines) if i not in gone)
+
+
+def _new_tests(content: str, kept: str) -> list[str]:
+    old = {name for name, _, _ in _test_blocks(kept)}
+    return [name for name, _, _ in _test_blocks(content) if name not in old]
+
+
+def cap_new_tests(output: DapTaskOutput, kept: str, limit: int) -> None:
+    """Keep only the first `limit` new tests of the answer (in place)."""
+    for file in output.files:
+        if file.path == "tests/test_app.py":
+            extra = _new_tests(file.content, kept)[limit:]
+            if extra:
+                file.content = drop_tests(file.content, set(extra))
+
+
+def drop_failing_new_tests(output: DapTaskOutput, problem: str, kept: str) -> int:
+    """Remove the new tests that still fail when the fault is in the tests, not the app.
+
+    A failing test whose cause is inside the application stays: it shows a bug.
+    """
+    if app_fault(problem):
+        return 0
+    dropped = 0
+    for file in output.files:
+        if file.path == "tests/test_app.py":
+            failing = set(_FAILED_TEST.findall(problem)) & set(_new_tests(file.content, kept))
+            if failing:
+                file.content = drop_tests(file.content, failing)
+                dropped += len(failing)
+    return dropped
+
+
 def app_fault(problem: str) -> bool:
     """True when the generated tests fail because the application itself fails.
 
@@ -1333,7 +1399,7 @@ def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
                 payload, prompts.build_messages(payload, testing_group=group,
                                                 current_tests=current),
                 base=base, label=f"tests group {index}/{len(groups)}", keep_tests=current,
-                accept_partial=True)
+                accept_partial=True, max_new_tests=MAX_NEW_TESTS)
         except ValueError as exc:
             logger.warning("Task %s, tests group %d/%d not written: %s",
                            payload.title, index, len(groups), exc)
@@ -1358,7 +1424,7 @@ def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
 def _answer_loop(payload: DapTaskPayload, first: list[dict],
                  base: DapTaskOutput | None = None, label: str = "",
                  keep_tests: str = "", keep_tables: str = "",
-                 accept_partial: bool = False) -> DapTaskOutput:
+                 accept_partial: bool = False, max_new_tests: int = 0) -> DapTaskOutput:
     messages = first
     prompt_tokens = completion_tokens = duration_ms = 0
     problem = previous = ""
@@ -1373,6 +1439,16 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
     partial: tuple[DapTaskOutput, str] | None = None
     rounds = (FIX_ROUNDS_HARD if payload.type in (TaskType.DATABASE, TaskType.TESTING)
               else FIX_ROUNDS)
+    if max_new_tests:  # a group of tests: see MAX_NEW_TESTS
+        rounds = TEST_FIX_ROUNDS
+
+    def settle(kept: DapTaskOutput, kept_problem: str) -> DapTaskOutput:
+        """A group accepted with failing tests: drop the new ones that are wrong."""
+        if max_new_tests and kept_problem.startswith(TESTS_FAIL):
+            dropped = drop_failing_new_tests(kept, kept_problem, keep_tests)
+            if dropped:
+                kept.summary += f" ({dropped} failing new tests dropped)"
+        return kept
     for round_number in range(1 + rounds):
         if cancel_requested():
             raise TaskCanceled("cancelled by the user")
@@ -1412,6 +1488,8 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             if output is None:
                 output = _read_answer(answer.text, payload)
             repair_known_mistakes(output)
+            if max_new_tests:
+                cap_new_tests(output, keep_tests, max_new_tests)
             check_output(payload, output)
             if keep_tests:
                 for file in output.files:
@@ -1478,7 +1556,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                 output.summary += f" (corrected {round_number}x)"
             if problem:
                 output.summary += f" (tests: {problem.splitlines()[0][len(TESTS_FAIL) + 2:]})"
-            return output
+            return settle(output, problem)
         logger.warning("Task %s, answer %d: %s (answer kept in %s)", payload.title,
                        round_number + 1, problem, _keep_rejected(payload, round_number, answer.text))
         repeated = answer.text.strip() == previous
@@ -1506,7 +1584,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         kept.duration_ms = duration_ms
         kept.summary += (f" (an earlier answer kept: "
                          f"{kept_problem.splitlines()[0][len(TESTS_FAIL) + 2:]})")
-        return kept
+        return settle(kept, kept_problem)
     if accept_partial and last_good is not None and problem.startswith(TESTS_FAIL):
         # Only a failing test is kept (it states a requirement the app may break):
         # a file that does not run is never accepted.
@@ -1514,7 +1592,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         last_good.duration_ms = duration_ms
         first_line = problem.splitlines()[0] if problem else "no answer"
         last_good.summary += f" (kept after {rounds} corrections: {first_line[:120]})"
-        return last_good
+        return settle(last_good, problem)
     raise ValueError(f"still wrong after {rounds} corrections: {problem}")
 
 

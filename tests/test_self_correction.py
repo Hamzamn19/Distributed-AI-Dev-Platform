@@ -257,15 +257,18 @@ def test_the_generated_tests_run_and_failures_are_sent_back():
     assert "test_a_route_that_does_not_exist" in problem
 
 
-def test_some_failing_tests_are_accepted_after_the_last_correction(real_mode):
+def test_a_group_whose_new_tests_still_fail_keeps_only_the_passing_ones(real_mode):
+    # One correction per group, then the new tests that still fail (not because of
+    # the application) are dropped: the group is done in two answers at most.
     tests = MOCK_FILES["tests/test_app.py"] + FAILING_TEST
     groups = len(executor.prompts.TESTING_GROUPS)
-    rounds = 1 + executor.FIX_ROUNDS_HARD
+    rounds = 1 + executor.TEST_FIX_ROUNDS
     calls = real_mode(*[answer({"tests/test_app.py": tests})] * (groups * rounds))
     result = executor.execute(make_testing_payload())
     assert len(calls) == groups * rounds
     assert result.summary == f"testing task: {groups} of {groups} groups of tests written"
-    assert result.files[0].content == tests
+    assert "test_a_route_that_does_not_exist" not in result.files[0].content
+    assert result.files[0].content.strip() == MOCK_FILES["tests/test_app.py"].strip()
 
 
 def test_the_tests_are_written_in_small_groups(real_mode):
@@ -929,11 +932,11 @@ def test_an_earlier_answer_with_some_failing_tests_is_kept_when_later_ones_break
         text=("SUMMARY: p\n=== PATCH: tests/test_app.py ===\n<<<<<<< SEARCH\n"
               "not in the file at all\n=======\nx = 1\n>>>>>>> REPLACE\n=== END PATCH ===\n"),
         prompt_tokens=1, completion_tokens=1, duration_ms=1)
-    rounds = executor.FIX_ROUNDS_HARD
+    rounds = executor.TEST_FIX_ROUNDS
     groups = len(executor.prompts.TESTING_GROUPS)
     real_mode(*([answer({"tests/test_app.py": tests})] + [unusable] * rounds) * groups)
     result = executor.execute(make_testing_payload())
-    assert result.files[0].content == tests
+    assert "def test_a_route_that_does_not_exist" not in result.files[0].content
     assert result.summary == f"testing task: {groups} of {groups} groups of tests written"
 
 def test_a_page_that_kept_the_empty_template_body_is_sent_back_for_the_whole_file(real_mode):
@@ -994,3 +997,21 @@ def test_the_schema_mistakes_of_trial_12_are_handled():
     text = ("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\na = 1\n"
             "=======\na = 3\n<<<<<<< REPLACE\n=== END PATCH ===\n")
     assert executor._read_patches(text, previous).files[0].content == "a = 3\nb = 2\n"
+
+
+def test_a_group_keeps_at_most_five_new_tests_and_a_failure_of_the_app_stays():
+    # Shopping List of 9 December: 16 tests in a group that asked for 4.
+    many = "".join(f"\n\ndef test_number_{i}():\n    assert True\n" for i in range(8))
+    kept = "def test_old():\n    assert True\n"
+    files = output(tests__test_app_py=kept + many)
+    executor.cap_new_tests(files, kept, executor.MAX_NEW_TESTS)
+    content = files.files[0].content
+    assert "def test_old" in content and "def test_number_4" in content
+    assert "def test_number_5" not in content and "def test_number_7" not in content
+    problem = (f"{executor.TESTS_FAIL}: 1 of 2 pass.\nFAILED tests/test_app.py::test_number_0 - x\n"
+               "The application itself fails, not the tests (backend/database.py ...).")
+    assert executor.drop_failing_new_tests(files, problem, kept) == 0
+    assert executor.drop_failing_new_tests(
+        files, problem.replace("The application itself fails", "Fix the tests"), kept) == 1
+    assert "def test_number_0" not in files.files[0].content
+    assert executor.drop_failing_new_tests(files, "FAILED tests/test_app.py::test_old", kept) == 0
