@@ -176,8 +176,9 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
         system += (
             "\nThis answer is one table of backend/database.py. The file already has the "
             "other tables: keep every one of them exactly as it is, and add only the "
-            "table of this step (with its sample data). Answer with the whole "
-            "backend/database.py, not only the new part.")
+            "table of this step (with its sample data). A link to a table that is not "
+            "in the file yet stays empty (None) in the sample rows. Answer with the "
+            "whole backend/database.py, not only the new part.")
     parts = [
         f"Requirement of the application:\n{payload.requirement_text.strip()}",
         f"Your task: {payload.title}\n{payload.description}",

@@ -981,3 +981,16 @@ def test_db_completes_a_create_table_and_knows_regexp(tmp_path, monkeypatch):
     assert db.execute("INSERT INTO technicians (phone) VALUES (?)", ("0123456789",)) == 1
     with pytest.raises(sqlite3.IntegrityError):
         db.execute("INSERT INTO technicians (phone) VALUES (?)", ("01234abcde",))
+
+def test_the_schema_mistakes_of_trial_12_are_handled():
+    assert "phone REGEXP" in executor.hint('sqlite3.OperationalError: near "(": syntax error')
+    assert "Leave that link empty" in executor.hint(
+        "sqlite3.OperationalError: no such table: main.technicians")
+    assert "does not create" in executor.hint("no such table: tasks")
+    assert "one value per ?" in executor.hint(
+        "sqlite3.ProgrammingError: Incorrect number of bindings supplied.")
+    previous = DapTaskOutput(summary="s", files=[GeneratedFile(
+        path="backend/main.py", content="a = 1\nb = 2\n")])
+    text = ("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\na = 1\n"
+            "=======\na = 3\n<<<<<<< REPLACE\n=== END PATCH ===\n")
+    assert executor._read_patches(text, previous).files[0].content == "a = 3\nb = 2\n"

@@ -243,13 +243,24 @@ HINTS: list[tuple[str, str]] = [
      '"UPDATE <table> SET <column> = ?, <column> = ? WHERE id = ?". Simpler: an '
      'update_<thing> is just return update_row("<things>", <thing>_id, '
      '{"<column>": <value>, ...}).'),
+    # Trial 12 of 9 December: CHECK (... phone_number.isdigit()) inside the SQL.
+    ('near "(": syntax error',
+     "A Python call inside the SQL, such as phone.isdigit() or len(name): SQL has "
+     "length(name), and digits are checked with phone REGEXP '^[0-9]+$' (or in the "
+     "Python function with ValueError). Otherwise a bracket is in the wrong place."),
     (": syntax error",
      "Check the order of the SQL parts: SELECT ... FROM ... JOIN ... WHERE ... GROUP BY "
      "... ORDER BY ... LIMIT ..., and that every opened bracket and quote is closed."),
     ("no such column",
      "A query names a column that its CREATE TABLE does not have: use the exact column "
      "names of your tables."),
+    ("no such table: main.",
+     "A sample row links to a table that is not created yet (the table of a later "
+     "step). Leave that link empty (None) in the sample rows of this table."),
     ("no such table", "A query names a table that init_db() does not create."),
+    ("Incorrect number of bindings",
+     "The SQL has a different number of ? than the tuple has values: one value per ?, "
+     "in the order of the columns it names."),
     ("incomplete input",
      "A SQL string is not finished: every opening bracket and quote must be closed. "
      "Check each CREATE TABLE statement on its own, then its INSERT statements. A comma "
@@ -1046,7 +1057,8 @@ _SEARCH_START = re.compile(r"^<<<<<<< SEARCH[ \t]*\r?\n", re.MULTILINE)
 _SEARCH_SPLIT = re.compile(r"^=======[ \t]*\r?\n", re.MULTILINE)
 # A second ======= line also ends the new lines: small models close with it instead
 # of >>>>>>> REPLACE (trial 2 of 8 December), and it must never land in the file.
-_REPLACE_END = re.compile(r"^(?:>>>>>>> REPLACE|=======)[ \t]*$", re.MULTILINE)
+# "<<<<<<< REPLACE" too: the arrows the wrong way round (trial 12 of 9 December).
+_REPLACE_END = re.compile(r"^(?:[<>]{7} REPLACE|=======)[ \t]*$", re.MULTILINE)
 
 
 def _hunks(body: str) -> list[tuple[str, str]]:

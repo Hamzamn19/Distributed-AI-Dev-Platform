@@ -40,6 +40,7 @@ Read the requirement and write a short brief of it, in JSON only:
 Rules:
 - records: every kind of record (the nouns of the requirement), with the fields it
   gives them; at most 8 records. A value computed from other fields is not a field.
+  List each record after the records it links to (customers before orders).
 - computed: a value of ONE record derived from its own fields, for example
   "students.average = 0.4 * midterm + 0.6 * final" or "loans.overdue = open and
   due_date before today"; at most 6. Counts and sums over many records are stats.

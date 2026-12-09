@@ -55,7 +55,8 @@ Break the user's software requirement into small, concrete development tasks.
 
 Rules:
 - First list in "records" every kind of record of the requirement, as plural
-  snake_case table names (for example "customers", "orders").
+  snake_case table names (for example "customers", "orders"), each after the
+  records it links to (customers before orders): the tables are created in this order.
 - Produce exactly one area description of each type: {_TYPE_NAMES}.
 - The four areas build one small web application from a fixed template:
   database = SQLite tables and functions, backend = FastAPI routes under /api,
