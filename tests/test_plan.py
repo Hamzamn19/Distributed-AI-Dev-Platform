@@ -33,3 +33,38 @@ def test_the_brief_text_and_records_are_compact():
     assert "books (title)" in text
     assert "Rules: a book cannot be lent twice" in text
     assert plan.records_of(brief) == ["books"]
+
+
+def test_computed_values_and_stats_keys_are_kept_and_given_to_the_cards_that_use_them():
+    # Trials of 8 December: s["average"] that no row had, stats keys and stat ids each
+    # agent named differently. The planner now fixes these names once.
+    from dap.shared.enums import TaskType
+    from dap.shared.schemas import TaskCreate
+
+    brief = plan.normalize_brief({
+        "records": [{"name": "students", "fields": ["full_name", "midterm", "final"]}],
+        "rules": ["final >= 45 to pass"],
+        "computed": ["average = 0.4 * midterm + 0.6 * final"],
+        "stats": ["Total Students", "class_average", "class_average", ""],
+    })
+    assert brief["computed"] == ["average = 0.4 * midterm + 0.6 * final"]
+    assert brief["stats"] == ["total_students", "class_average"]
+    assert "Stats: total_students; class_average" in plan.brief_text(brief)
+    assert plan.normalize_brief({})["computed"] == plan.normalize_brief({})["stats"] == []
+
+    base = [TaskCreate(id=kind.value, title=kind.value, description="d", type=kind)
+            for kind in (TaskType.DATABASE, TaskType.BACKEND, TaskType.FRONTEND,
+                         TaskType.TESTING)]
+    cards = {card.title: card.description for card in plan.expand(base, brief)}
+    schema = cards["Database: schema, tables and sample data"]
+    logic = cards["Database: CRUD and business-rule functions"]
+    page = cards["Frontend: layout, dashboard and record sections"]
+    assert "never table columns" in schema and "average = 0.4" in schema
+    assert "exactly these keys: total_students, class_average." in logic
+    assert "GET /api/stats answers exactly these keys" in cards[
+        "Backend: action routes, validation and stats"]
+    assert '<span id="stat-<key>">): total_students, class_average.' in page
+    assert "final >= 45" not in page  # the rules stay off the page card
+    assert "average = 0.4" not in cards["Backend: CRUD routes for every record"]
+    tests = cards["testing"]
+    assert "final >= 45" in tests and "total_students" in tests and "average = 0.4" in tests

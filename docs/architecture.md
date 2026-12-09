@@ -50,10 +50,12 @@ how the parts work together.
 1. **Requirement.** The user enters a requirement document (20 to 12 000
    characters) on the web interface: `POST /projects`.
 2. **Reflect and decompose.** One model call writes a brief of the requirement
-   (goal, records with their fields, rules, actions, assumptions). The master's
-   model then writes one area description per type; the planner expands them
-   into file-scoped cards, each with its target files, an acceptance command and
-   a dependency DAG.
+   (goal, records with their fields, rules, actions, computed values, dashboard
+   keys, assumptions). The master's model then writes one area description per
+   type; the planner expands them into file-scoped cards, each with its target
+   files, an acceptance command and a dependency DAG. The computed values and the
+   dashboard keys go only to the cards that use them, so every agent uses the same
+   names for them.
 3. **Assign.** For each card the selector scores the online agents with their
    measured capabilities (coding, reasoning, context), the role bonus and the
    current load. The best agent and the reason are stored: the answer to "why
