@@ -126,6 +126,8 @@ def repair_known_mistakes(output: DapTaskOutput) -> None:
             file.content = _MOUNT_AS_DECORATOR.sub(r"\1", file.content)
         elif file.path.startswith("tests/"):
             file.content = _REFUSED_STATUS.sub(".status_code in (400, 422)", file.content)
+        elif file.path == "frontend/index.html":
+            file.content = repair_field_ids(file.content)
 
 
 def check_output(payload: DapTaskPayload, output: DapTaskOutput) -> None:
@@ -232,8 +234,9 @@ HINTS: list[tuple[str, str]] = [
      'there is a search, and add " ORDER BY ..." once, at the very end. Simpler: a list '
      'of one table is just return search_rows("<table>", ["<text column>", ...], search).'),
     ("no such function",
-     "SQL runs inside SQLite, not Python: SQLite has no REGEXP and no Python functions "
-     "such as str() or int(). Keep CHECK constraints simple (IN (...), >= 0, "
+     "SQL runs inside SQLite, not Python: it has no Python functions such as str(), "
+     "int() or isdigit() (REGEXP works only through connect() and execute() of "
+     "backend/db.py, never through sqlite3.connect). Keep CHECK constraints simple (IN (...), >= 0, "
      "length(...)) and check formats such as digits or e-mail in the Python function: "
      "raise ValueError(\"short message\") when the value is wrong."),
     ("CHECK constraint failed",
@@ -303,7 +306,9 @@ HINTS: list[tuple[str, str]] = [
      "is skipped. Give it a value before the if, for example params = () before "
      "if search:."),
     ("KeyError",
-     "A dict has no such key. A row of fetch_all/fetch_one has only the columns of its "
+     "A dict has no such key. In a test: an answer that was refused (400 or 422) has "
+     "only \"detail\", no \"id\": check response.status_code before reading its fields. "
+     "In backend code: a row of fetch_all/fetch_one has only the columns of its "
      "table (and the AS names of its SELECT): compute other values, such as an average "
      "or a result, in Python from those columns."),
     ("UNIQUE constraint failed",
@@ -527,7 +532,7 @@ def sample(parameter, second=False):
         return 1
     if "float" in kind:
         return 50.0 if second else 1.0
-    if "date" in name:
+    if "date" in name.split("_") or name in ("birthdate", "deadline"):  # not candidate_name
         return "2020-01-01" if second else "2030-01-01"
     if "email" in name:
         return "check@example.com"
@@ -689,7 +694,13 @@ for base in [p for p in paths if p.count("/") == 2]:
                      "without wrapping it in a dict.")
 # A list route must pass ?search= on to its list_<things>(search) function: a search
 # that matches nothing may not answer every record (the page's search box relies on it).
-for base in [p for p in paths if p.count("/") == 2]:
+# Only the list of a table: GET /api/overdue is a report and has no search.
+import sqlite3
+from backend import db
+with sqlite3.connect(db.DB_PATH) as connection:
+    tables = {row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+for base in [p for p in paths if p.count("/") == 2 and p.split("/")[2] in tables]:
     try:
         every = client.get(base).json()
         misses = client.get(base, params={"search": "zzqxjv77"}).json()
@@ -1018,15 +1029,19 @@ def check_database_arguments(main_source: str, database_source: str) -> str | No
 
 _ROUTE = re.compile(r"@app\.(?:get|post|put|patch|delete)\(\s*[\"']([^\"']+)[\"']")
 _LIST_FUNCTION = re.compile(r"^def list_(\w+)\(", re.MULTILINE)
+_CREATED_TABLE = re.compile(r"CREATE TABLE (?:IF NOT EXISTS )?[\"'`]?(\w+)", re.IGNORECASE)
 
 
 def check_routes_cover_tables(main_source: str, database_source: str) -> str | None:
     """Every table of database.py (a list_<things> function) has its /api/<things> routes.
 
     Pre-test of 17 November: database.py had a third table, main.py left it out, and
-    the page then called routes that did not exist.
+    the page then called routes that did not exist. Only a list_ function of a created
+    table counts: list_overdue_loans() is a report, not a table that needs five routes.
     """
-    tables = _LIST_FUNCTION.findall(database_source)
+    created = {name.lower() for name in _CREATED_TABLE.findall(database_source)}
+    tables = [name for name in _LIST_FUNCTION.findall(database_source)
+              if not created or name.lower() in created]
     routed = {path.split("/")[2] for path in _ROUTE.findall(main_source)
               if path.startswith("/api/") and len(path.split("/")) > 2}
     missing = [table for table in tables if table not in routed]
@@ -1084,12 +1099,16 @@ class _Page(HTMLParser):
         self.ids: set[str] = set()
         self.scripts: list[str] = []
         self.forms: dict[str, list[str]] = {}  # form id -> the names of its fields
+        # every named field: (tag, name, has an id, (line, column) of its "<")
+        self.fields: list[tuple[str, str, bool, tuple[int, int]]] = []
         self._in_script = False
         self._form: str | None = None
         self.feed(page)
         self.close()
 
     def _field(self, tag, values):
+        if tag in ("input", "select", "textarea") and values.get("name"):
+            self.fields.append((tag, values["name"], bool(values.get("id")), self.getpos()))
         if tag == "form":
             self._form = values.get("id") or None
             if self._form:
@@ -1125,17 +1144,6 @@ class _Page(HTMLParser):
     def handle_data(self, data):
         if self._in_script:
             self.scripts.append(data)
-
-
-def _route_pattern(path: str) -> re.Pattern:
-    """/api/tasks/{id} -> a pattern that matches /api/tasks/7 (and a trailing slash).
-
-    A page's template-literal segment (`${recordType}`) becomes `[^/]+` too: the
-    page may build one call for several record types (for example api(`/api/${rt}`)
-    over tickets, spots and payments). Its literal segments must still match.
-    """
-    parts = re.split(r"\{[^}]*\}|\$\{[^}]*\}", path)
-    return re.compile("[^/]+".join(re.escape(part) for part in parts) + "/?")
 
 
 def _path_matches(page_path: str, route: str) -> bool:
@@ -1209,12 +1217,42 @@ def check_frontend(page: str, main_source: str, extra_source: str = "") -> str |
     defined = parsed.ids | set(_ID_IN_SCRIPT.findall(code))
     missing = sorted({i for i in _ELEMENT.findall(code) if i not in defined})
     if missing:
+        names = {field[1] for field in parsed.fields}
         problems.append("the script of frontend/index.html looks up element ids that the "
                         "page does not have: " + ", ".join(missing) + " (give an element "
                         "that id, outside any <!-- comment -->, or look up an id it has). "
                         "Write the elements in the HTML body, not in the script, for "
-                        "example:\n" + "\n".join(f"    {element_for(i)}" for i in missing))
+                        "example:\n" + "\n".join(
+                            f'    <input name="{i}" id="{i}" ...>   (the form field name="{i}" '
+                            f"has no id: give it id=\"{i}\" too, or read it as "
+                            f"form.elements.{i})" if i in names else f"    {element_for(i)}"
+                            for i in missing))
     return "\n".join(problems) or None
+
+
+def repair_field_ids(page: str) -> str:
+    """Give a named form field the id the script looks it up by.
+
+    Plant Log of 9 December: the template asks for a hidden <input name="id">, the
+    script read it with getElementById("id"), and three answers kept both as they
+    were. Only a field that is the one field of that name and has no id gets it.
+    """
+    parsed = _Page(page)
+    code = _JS_COMMENTS.sub("", "\n".join(parsed.scripts))
+    defined = parsed.ids | set(_ID_IN_SCRIPT.findall(code))
+    starts = [0] + [match.end() for match in re.finditer("\n", page)]
+    inserts = []
+    for name in {i for i in _ELEMENT.findall(code) if i not in defined}:
+        fields = [field for field in parsed.fields if field[1] == name]
+        if len(fields) != 1 or fields[0][2]:
+            continue
+        tag, _, _, (line, column) = fields[0]
+        index = starts[line - 1] + column + 1 + len(tag)
+        if page[index - len(tag) - 1:index].lower() == f"<{tag}":
+            inserts.append((index, f' id="{name}"'))
+    for index, text in sorted(inserts, reverse=True):
+        page = page[:index] + text + page[index:]
+    return page
 
 
 def element_for(element_id: str) -> str:
@@ -1383,9 +1421,13 @@ def run_generated_tests(root: Path) -> str | None:
         causes = list(dict.fromkeys(line[1:].strip() for line in lines if line.startswith("E ")))[:4]
         # A traceback inside the application is not a test problem: say so, so the
         # model keeps the test that states the requirement instead of weakening it.
-        app_fault = [c for c in causes if any(
-            sign in c for sign in ("backend/", "sqlite3.", "IntegrityError",
-                                   "Internal Server Error", "AttributeError", "KeyError"))]
+        # --tb=line names where the error was raised ("...\backend\database.py:19:
+        # KeyError: 'boom'"): the place decides, not the kind of error (a KeyError
+        # in tests/test_app.py, reading ["id"] of a refused answer, is the test's).
+        raised = [line.replace("\\", "/") for line in lines if re.match(r".+?:\d+: ", line)
+                  and not line.startswith(("FAILED", "ERROR"))]
+        app_fault = [line[line.index("backend/"):] for line in raised if "/backend/" in line]
+        app_fault += [c for c in causes if "Internal Server Error" in c]
         advice = (
             f"The application itself fails, not the tests ({app_fault[0][:160]}). "
             "Keep the tests that state the requirement and do not weaken them to hide "
@@ -1413,12 +1455,7 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
     written = {f.path for f in output.files}
     with tempfile.TemporaryDirectory(prefix="dap-check-") as folder:
         root = Path(folder)
-        if prompts.TEMPLATE_DIR.is_dir():
-            shutil.copytree(prompts.TEMPLATE_DIR, root, dirs_exist_ok=True)
-        for file in [*payload.dependency_files, *output.files]:
-            target = root / file.path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(file.content, encoding="utf-8")
+        _fill(root, [*payload.dependency_files, *output.files])
 
         def text(path: str) -> str:
             file = root / path
@@ -1862,10 +1899,9 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         # at the usual temperature the model gives the very same first answer that
         # failed before (test of 8 December: three tries, three identical answers).
         varied = repeated or (round_number == 0 and bool(payload.previous_errors))
-        answer = ((chat(messages, json_mode=False, temperature=REPEAT_TEMPERATURE,
-                        on_chunk=_live_report(round_number, payload.type.value)) if varied
-                  else chat(messages, json_mode=False,
-                            on_chunk=_live_report(round_number, payload.type.value))))
+        options = {"temperature": REPEAT_TEMPERATURE} if varied else {}
+        answer = chat(messages, json_mode=False, **options,
+                      on_chunk=_live_report(round_number, payload.type.value))
         prompt_tokens += answer.prompt_tokens
         completion_tokens += answer.completion_tokens
         duration_ms += answer.duration_ms

@@ -283,10 +283,22 @@ def test_the_tests_are_written_in_small_groups(real_mode):
     assert good in calls[1][-1]["content"]
 
 
+# The error is raised inside backend/ (the table is gone, so the app's query fails).
 APP_FAULT_TEST = '''
 
-def test_a_missing_key():
-    assert client.get("/api/items/99999").json()["nope"] == 1
+def test_the_list_after_the_table_is_gone():
+    import sqlite3
+    from backend import db
+    with sqlite3.connect(db.DB_PATH) as connection:
+        connection.execute("DROP TABLE items")
+    assert client.get("/api/items").status_code == 200
+'''
+
+# The error is raised inside the test: ["id"] of a refused answer (422).
+TEST_FAULT_TEST = '''
+
+def test_reads_the_id_of_a_refused_answer():
+    assert client.post("/api/items", json={}).json()["id"]
 '''
 
 
@@ -298,6 +310,20 @@ def test_an_application_fault_is_accepted_at_once(real_mode):
     result = executor.execute(make_testing_payload())
     assert len(calls) == groups  # one answer per group, no correction
     assert "groups of tests written" in result.summary
+
+
+def test_a_key_error_inside_a_test_is_the_tests_fault():
+    # A KeyError used to count as an application fault wherever it was raised, so a
+    # test reading ["id"] of a refused answer was accepted without a correction.
+    root_tests = MOCK_FILES["tests/test_app.py"] + TEST_FAULT_TEST
+    problem = executor.verify(make_testing_payload(), output(tests__test_app_py=root_tests))
+    assert problem.startswith(executor.TESTS_FAIL)
+    assert not executor.app_fault(problem)
+    assert "Fix the tests" in problem
+    app_problem = executor.verify(make_testing_payload(), output(
+        tests__test_app_py=MOCK_FILES["tests/test_app.py"] + APP_FAULT_TEST))
+    assert executor.app_fault(app_problem)
+    assert "backend/db.py" in app_problem
 
 
 def test_a_patch_that_does_not_match_asks_for_the_whole_file(real_mode):
@@ -339,10 +365,45 @@ def test_a_file_answer_wins_over_a_broken_patch(real_mode):
 
 def test_backend_without_the_routes_of_a_table_is_sent_back():
     # Pre-test of 17 November: database.py had borrowed_books, main.py left it out.
-    database = GOOD_DATABASE + "\n\ndef list_loans(search=None):\n    return []\n"
+    database = (GOOD_DATABASE.replace("name TEXT NOT NULL)\"", "name TEXT NOT NULL)\"\n"
+                                      "        )\n        connection.execute(\"CREATE "
+                                      "TABLE IF NOT EXISTS loans (id INTEGER PRIMARY KEY)\"")
+                + "\n\ndef list_loans(search=None):\n    return []\n")
     problem = executor.check_routes_cover_tables(GOOD_MAIN, database)
     assert problem.startswith("backend/main.py has no routes for loans")
     assert executor.check_routes_cover_tables(GOOD_MAIN, GOOD_DATABASE) is None
+
+
+def test_a_list_function_of_a_report_needs_no_routes_of_its_own():
+    # list_overdue_items() answers some items: it is not a table with five routes.
+    database = GOOD_DATABASE + "\n\ndef list_overdue_items():\n    return []\n"
+    assert executor.check_routes_cover_tables(GOOD_MAIN, database) is None
+
+
+def test_a_report_route_without_search_is_not_sent_back():
+    main = GOOD_MAIN.replace('@app.get("/api/stats")', '@app.get("/api/overdue")\n'
+                             'def overdue() -> list[dict]:\n    return database.list_items()'
+                             '\n\n\n@app.get("/api/stats")')
+    database = GOOD_DATABASE.replace(
+        "name TEXT NOT NULL)\"\n        )",
+        "name TEXT NOT NULL)\"\n        )\n        connection.execute(\"INSERT INTO items "
+        "(name) SELECT 'Sample' WHERE NOT EXISTS (SELECT 1 FROM items)\")")
+    assert database != GOOD_DATABASE
+    assert executor.verify(payload(), output(backend__main_py=main,
+                                             backend__database_py=database)) is None
+
+
+def test_a_sample_name_with_date_inside_is_not_a_date():
+    source = executor._CHECK_DATABASE
+    namespace: dict = {}
+    exec(source[source.index("def sample"):source.index("added = []")], namespace)
+    import inspect
+
+    def value(name):
+        return namespace["sample"](inspect.Parameter(
+            name, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=str))
+    assert value("candidate_name") == "Check value"
+    assert value("due_date") == "2030-01-01"
 
 
 def test_a_page_calling_missing_routes_is_told_to_drop_that_part():
@@ -624,7 +685,7 @@ def test_a_table_named_in_the_singular_keeps_its_plural_list_function():
 def test_the_sql_mistakes_of_the_test_get_their_likely_cause():
     assert "ORDER BY is written twice or too early" in executor.hint(
         'sqlite3.OperationalError: near "ORDER": syntax error')
-    assert "SQLite has no REGEXP" in executor.hint(
+    assert "no Python functions such as str()" in executor.hint(
         "sqlite3.OperationalError: no such function: REGEXP")
     assert "wildcard is _ (not ?)" in executor.hint(
         "sqlite3.IntegrityError: CHECK constraint failed: student_number LIKE '?????????'")
@@ -1061,3 +1122,27 @@ def test_an_add_function_written_with_insert_row_passes_and_update_row_gets_a_hi
     problem = executor.verify(task, output(backend__database_py=wrong))
     assert "answered None without an error" in problem
     assert 'insert_row("<things>"' in executor.hint(problem)
+
+
+FIELD_PAGE = '''<!doctype html><html><body>
+<!-- a hidden <input name="id"> keeps the record id -->
+<form id="form-items"><input name="id" type="hidden"><input name="name"></form>
+<script>
+  const idInput = document.getElementById("id");
+</script></body></html>
+'''
+
+
+def test_a_named_field_gets_the_id_the_script_looks_it_up_by():
+    # Plant Log of 9 December: three answers read <input name="id"> with getElementById("id").
+    repaired = executor.repair_field_ids(FIELD_PAGE)
+    assert '<input id="id" name="id" type="hidden">' in repaired
+    assert '<!-- a hidden <input name="id"> keeps' in repaired  # the comment stays
+    assert executor.check_frontend(repaired, GOOD_MAIN) is None
+
+
+def test_two_fields_of_one_name_get_a_hint_instead_of_a_repair():
+    page = FIELD_PAGE.replace("</form>", '</form><form id="f2"><input name="id"></form>')
+    assert executor.repair_field_ids(page) == page
+    problem = executor.check_frontend(page, GOOD_MAIN)
+    assert 'give it id="id" too, or read it as form.elements.id' in problem
