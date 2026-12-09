@@ -671,6 +671,17 @@ for path in paths:
         sys.exit(f"GET {path} fails: {type(exc).__name__}: {exc}")
     if response.status_code >= 500:
         sys.exit(f"GET {path} answers {response.status_code}: {response.text[:200]}")
+# A record's list route answers the list itself (trial 17 of 9 December:
+# {"contacts": [...]} broke the page, the search and the acceptance check).
+from backend import database
+for base in [p for p in paths if p.count("/") == 2]:
+    things = base.split("/")[2]
+    if callable(getattr(database, f"list_{things}", None)):
+        answer = client.get(base).json()
+        if isinstance(answer, dict):
+            sys.exit(f"GET {base} answers an object with the keys {sorted(answer)}, not a "
+                     f"list: return the list itself, return database.list_{things}(search), "
+                     "without wrapping it in a dict.")
 # A list route must pass ?search= on to its list_<things>(search) function: a search
 # that matches nothing may not answer every record (the page's search box relies on it).
 for base in [p for p in paths if p.count("/") == 2]:

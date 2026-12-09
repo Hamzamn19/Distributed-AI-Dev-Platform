@@ -1028,3 +1028,17 @@ def test_the_database_check_passes_a_field_called_name_by_keyword():
     assert "**fields" in database
     task = payload("database", targets=("backend/database.py",), deps=())
     assert executor.verify(task, output(backend__database_py=database)) is None
+
+
+def test_a_list_route_must_answer_the_list_itself():
+    # Trial 17 of 9 December: GET /api/contacts answered {"contacts": [...]}, and the
+    # page, the search and the acceptance check all failed on it.
+    wrapped = GOOD_MAIN.replace(
+        "def list_items(search: str | None = None) -> list[dict]:\n"
+        "    return database.list_items(search)",
+        "def list_items(search: str | None = None) -> dict:\n"
+        "    return {\"items\": database.list_items(search)}")
+    assert wrapped != GOOD_MAIN
+    problem = executor.verify(payload(), output(backend__main_py=wrapped))
+    assert "GET /api/items answers an object with the keys ['items'], not a list" in problem
+    assert executor.verify(payload(), output(backend__main_py=GOOD_MAIN)) is None
