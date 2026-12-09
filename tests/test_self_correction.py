@@ -935,3 +935,31 @@ def test_an_earlier_answer_with_some_failing_tests_is_kept_when_later_ones_break
     result = executor.execute(make_testing_payload())
     assert result.files[0].content == tests
     assert result.summary == f"testing task: {groups} of {groups} groups of tests written"
+
+def test_a_page_that_kept_the_empty_template_body_is_sent_back_for_the_whole_file(real_mode):
+    # Trials 5 and 9: the placeholder comment stayed, only the script was written.
+    empty = ('<div class="content">\n  <p id="message"></p>\n'
+             "  <!-- the stats, then one section per record type -->\n</div>\n"
+             '<script>api("/api/items");</script>\n')
+    problem = executor.check_frontend(empty, GOOD_MAIN)
+    assert "the page body is still empty" in problem
+    written = empty.replace("-->\n</div>", '-->\n  <div class="stats"></div>\n</div>')
+    assert executor.check_frontend(written, GOOD_MAIN) is None
+    calls = real_mode(answer({"frontend/index.html": empty}),
+                      answer({"frontend/index.html": MOCK_FILES["frontend/index.html"]}))
+    executor.execute(frontend_task())
+    assert "the page body is still empty" in calls[1][-1]["content"]
+    assert "whole corrected file" in calls[1][-1]["content"]
+
+
+def test_a_search_part_without_its_separator_asks_for_the_whole_file(real_mode):
+    # Trial 9: twice "<<<<<<< SEARCH" with the whole page under it and no "=======".
+    no_separator = LLMResponse(
+        text=("SUMMARY: p\n=== PATCH: backend/main.py ===\n<<<<<<< SEARCH\n"
+              f"{GOOD_MAIN}=== END PATCH ===\n"),
+        prompt_tokens=1, completion_tokens=1, duration_ms=1)
+    calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}), no_separator,
+                      answer({"backend/main.py": GOOD_MAIN}))
+    executor.execute(payload())
+    assert "has no ======= line" in calls[2][-1]["content"]
+    assert "whole corrected file" in calls[2][-1]["content"]

@@ -811,6 +811,9 @@ def _router_routes(source: str) -> set[str]:
             for match in re.finditer(r'@router\.(?:get|post|put|delete)\("([^"]+)"\)', source)}
 
 
+_EMPTY_BODY = re.compile(r"<!--\s*the stats, then one section per record type\s*-->\s*</div>")
+
+
 def check_frontend(page: str, main_source: str, extra_source: str = "") -> str | None:
     """The page calls only routes of the application and looks up only ids it has.
 
@@ -834,6 +837,16 @@ def check_frontend(page: str, main_source: str, extra_source: str = "") -> str |
                    for candidate in candidates for route in route_paths):
             unknown.append(raw)
     problems = []
+    if _EMPTY_BODY.search(page):
+        # Trials 5 and 9 of 8-9 December: the template's placeholder comment was kept
+        # and only the script was written, so the page showed nothing.
+        problems.append(
+            "the page body is still empty: the template comment <!-- the stats, then one "
+            "section per record type --> is followed by nothing. Write in its place the "
+            "<div class=\"stats\"> with one <div class=\"card stat\"> per count, then one "
+            "<section class=\"panel\" id=\"section-<things>\"> per record with its search "
+            "box, form and <div id=\"list-<things>\"></div>, as the rules at the top of "
+            "the file describe")
     if unknown:
         problems.append("frontend/index.html calls " + ", ".join(sorted(set(unknown)))
                         + ", which backend/main.py does not have. Call only its routes: "
@@ -1420,7 +1433,10 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             problem = str(exc)
             if ("SEARCH lines were not found" in problem or "no <<<<<<< SEARCH" in problem
                     or problem == LOOPING or "SEARCH lines are found" in problem
-                    or "your PATCH changes nothing" in problem):
+                    or "your PATCH changes nothing" in problem
+                    # Trial 9 of 9 December: twice a SEARCH part with the whole page
+                    # under it and no ======= line.
+                    or "has no ======= line" in problem):
                 # The model cannot copy its own lines: ask for the whole file next time.
                 format_hint = WHOLE_FILE_FORMAT
             # One FILE block whose only fault is the missing closing marker: keep it and
@@ -1455,8 +1471,10 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
                        round_number + 1, problem, _keep_rejected(payload, round_number, answer.text))
         repeated = answer.text.strip() == previous
         previous = answer.text.strip()
-        if repeated:
-            # The same patch again will not apply better: ask for the whole file.
+        if (repeated or "looks up element ids that the page does not have" in problem
+                or "the page body is still empty" in problem):
+            # The same patch again will not apply better, and missing elements mean a
+            # page without its body (trials 5 and 9): ask for the whole file.
             format_hint = WHOLE_FILE_FORMAT
         cause = hint(problem) or name_hint(problem, payload)
         same = ("\nYour answer was exactly the same as your previous one, so the problem is "
