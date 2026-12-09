@@ -1042,3 +1042,22 @@ def test_a_list_route_must_answer_the_list_itself():
     problem = executor.verify(payload(), output(backend__main_py=wrapped))
     assert "GET /api/items answers an object with the keys ['items'], not a list" in problem
     assert executor.verify(payload(), output(backend__main_py=GOOD_MAIN)) is None
+
+
+def test_an_add_function_written_with_insert_row_passes_and_update_row_gets_a_hint():
+    # Trial 18 of 9 December: add_bookmark was written as update_row("bookmarks", 0, ...).
+    base = MOCK_FILES["backend/database.py"].replace(
+        "from backend.db import connect, execute, fetch_all, fetch_one",
+        "from backend.db import connect, execute, fetch_all, fetch_one, insert_row, update_row")
+    old = ('def add_item(name: str) -> dict:\n'
+           '    return get_item(execute("INSERT INTO items (name) VALUES (?)", (name,)))')
+    assert old in base
+    task = payload("database", targets=("backend/database.py",), deps=())
+    good = base.replace(old, 'def add_item(name: str) -> dict:\n'
+                             '    return insert_row("items", {"name": name})')
+    assert executor.verify(task, output(backend__database_py=good)) is None
+    wrong = base.replace(old, 'def add_item(name: str) -> dict:\n'
+                              '    return update_row("items", 0, {"name": name})')
+    problem = executor.verify(task, output(backend__database_py=wrong))
+    assert "answered None without an error" in problem
+    assert 'insert_row("<things>"' in executor.hint(problem)

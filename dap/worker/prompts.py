@@ -36,9 +36,10 @@ GUIDE: dict[TaskType, str] = {
         "[<text columns>], search) of backend/db.py instead of building its SQL (add "
         "order=\"<column>\" when the requirement names the order of a list): "
         "searching a stored value finds it, a search that matches nothing answers an "
-        "empty list. Write each update_<thing>, after the checks of its rules, as return "
-        "update_row(\"<things>\", <thing>_id, {\"<field>\": <field>, ...}) instead of "
-        "building its UPDATE SQL."
+        "empty list. Write each add_<thing>, after the checks of its rules, as return "
+        "insert_row(\"<things>\", {\"<field>\": <field>, ...}) and each update_<thing> as "
+        "return update_row(\"<things>\", <thing>_id, {\"<field>\": <field>, ...}) instead "
+        "of building their INSERT and UPDATE SQL."
     ),
     TaskType.BACKEND: (
         "Write the FastAPI routes under /api for every table of backend/database.py: list "

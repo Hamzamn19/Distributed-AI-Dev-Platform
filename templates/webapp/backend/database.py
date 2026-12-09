@@ -12,6 +12,8 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
       search_rows(table, columns, search=None, order="id DESC") -> list[dict]   a whole
           list_<things>: newest first, or in the order the requirement names (order="<column>");
           a search keeps the rows whose text columns contain it (SQL in the right order)
+      insert_row(table, values: dict) -> dict   a whole add_<thing>: inserts one row and
+          answers it with its new "id"
       update_row(table, row_id, values: dict) -> dict | None   a whole update_<thing>: sets the
           given columns (None ones are kept), answers the row after it, None when missing
 - init_db() creates every table with CREATE TABLE IF NOT EXISTS and may run any number
@@ -37,7 +39,8 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
   Actions of the requirement (for example complete_<thing>, assign_<thing>) are functions too.
 """
 
-from backend.db import connect, execute, fetch_all, fetch_one, search_rows, update_row
+from backend.db import (connect, execute, fetch_all, fetch_one, insert_row, search_rows,
+                        update_row)
 
 
 def init_db() -> None:
@@ -65,8 +68,10 @@ def init_db() -> None:
 #     def list_<things>(search: str | None = None) -> list[dict]:
 #         return search_rows("<things>", ["<text column>", "<other text column>"], search)
 # (a requirement that names an order, for example "sorted by number", adds order="number")
-# and every update with the ready update_row, after the checks of its rules; do not build
-# that UPDATE SQL by hand:
+# every add with the ready insert_row and every update with the ready update_row, after
+# the checks of its rules; do not build that INSERT or UPDATE SQL by hand:
+#     def add_<thing>(<field>, <field>) -> dict:
+#         return insert_row("<things>", {"<field>": <field>, "<field>": <field>})
 #     def update_<thing>(<thing>_id: int, <field>, <field>) -> dict | None:
 #         return update_row("<things>", <thing>_id, {"<field>": <field>, "<field>": <field>})
 # Only a list that needs a JOIN (for example "customer_name") writes its SQL, in this

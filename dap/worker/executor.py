@@ -266,6 +266,11 @@ HINTS: list[tuple[str, str]] = [
      "A sample row links to a table that is not created yet (the table of a later "
      "step). Leave that link empty (None) in the sample rows of this table."),
     ("no such table", "A query names a table that init_db() does not create."),
+    # Trial 18 of 9 December: add_bookmark wrote update_row("bookmarks", 0, {...}).
+    ("answered None without an error",
+     'An add_<thing> inserts the record and answers it: return insert_row("<things>", '
+     '{"<column>": <value>, ...}) after its rule checks. update_row only changes a record '
+     "that exists (there is no id 0), so it answers None for a new one."),
     ("Incorrect number of bindings",
      "The SQL has a different number of ? than the tuple has values: one value per ?, "
      "in the order of the columns it names."),
@@ -941,7 +946,7 @@ def _defined_names(source: str) -> set[str]:
     return names
 
 
-HELPERS = {"connect", "execute", "fetch_all", "fetch_one", "search_rows",
+HELPERS = {"connect", "execute", "fetch_all", "fetch_one", "search_rows", "insert_row",
            "update_row"}  # backend/db.py
 
 
