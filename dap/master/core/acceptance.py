@@ -107,6 +107,14 @@ def call(record, step, method, path, expected, body=None):
     return add(record, step, "fail", f"{detail} {response.text[:160]}"), response
 
 
+def as_json(response):
+    """The answer's JSON body, or None when it is not JSON (the check must go on)."""
+    try:
+        return response.json()
+    except Exception:
+        return None
+
+
 def skip(record, steps):
     for step in steps:
         add(record, step, "skipped", "an earlier step did not pass")
@@ -311,7 +319,7 @@ for name in found:
         continue
     # The search must really filter: the record it just created is findable by a value
     # of it, and a search that matches nothing does not answer every record.
-    body_of = response.json() if outcome == "pass" else {}
+    body_of = as_json(response) if outcome == "pass" else {}
     needles = [v for v in body_of.values() if isinstance(v, str) and len(v.strip()) >= 3]
     if not needles:
         add(name, "search", "skipped", "the created record has no text field to search")
@@ -320,7 +328,7 @@ for name in found:
         for needle in needles:
             outcome_s, response_s = call(name, "search", "GET",
                                          f"{base}?search={quote(needle)}", (200,))
-            rows = response_s.json() if outcome_s == "pass" else None
+            rows = as_json(response_s) if outcome_s == "pass" else None
             if isinstance(rows, list) and any(
                     isinstance(r, dict) and r.get("id") == new_id for r in rows):
                 found = True
@@ -328,7 +336,7 @@ for name in found:
             add(name, "search", "fail", f"GET {base}?search=... does not find the record "
                 "it just created: the search must filter a text column")
         outcome_s, response_s = call(name, "search", "GET", f"{base}?search=zzqxjv77", (200,))
-        rows = response_s.json() if outcome_s == "pass" else None
+        rows = as_json(response_s) if outcome_s == "pass" else None
         if isinstance(rows, list) and any(
                 isinstance(r, dict) and r.get("id") == new_id for r in rows):
             add(name, "search", "fail", f"GET {base}?search=... ignores the search: "

@@ -58,6 +58,9 @@ class AgentModel(Base):
     registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     a2a_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Sprint 5: the token the master issued for THIS agent (register answers with it
+    # in the X-Agent-Issued-Token header). Null: the shared AGENT_TOKEN is still used.
+    issued_token: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class ProjectModel(Base):

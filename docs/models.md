@@ -167,7 +167,7 @@ takes about 10 seconds. agent-hamza runs the same model as a worker.
 | Agent | Model | coding | reasoning | context | Speed (tok/s) |
 | --- | --- | --- | --- | --- | --- |
 | agent-eray | qwen2.5-coder:7b | 100 | 50 | 100 | 6.0 |
-| agent-hamza | gemma-4-26b-a4b-iq2_xxs (llama.cpp) | 100 | 100 | 100 | 89.6 |
+| agent-hamza | gemma-4-26b-a4b-iq2_xxs (llama.cpp, until 26 November) | 100 | 100 | 100 | 89.6 |
 | agent-fatma | qwen2.5-coder:3b | 100 | 0 | 100 | 2.1 |
 | agent-can | qwen2.5-coder:7b | 100 | 50 | 100 | 7.4 |
 | agent-abdurrahman | qwen3:4b | 100 | 100 | 100 | 54.2 |
@@ -187,7 +187,8 @@ measured reasoning results above are kept where they separate the models.
 
 | Agent | Model | coding | reasoning | context | Why |
 | --- | --- | --- | --- | --- | --- |
-| agent-hamza | gemma-4-26b-a4b-iq2_xxs | 90 | 90 | 90 | 26B mixture of experts, by far the largest and the fastest; 2-bit quantization costs a little |
+| agent-hamza | bonsai-2.5-27b | 90 | 90 | 90 | current model (since 26 November, `LLM_MODEL=bonsai-2.5-27b`). 27B, fastest of the six (~62–64 tok/s, measured during Sprint 4); the scores keep the reasoning the old five-question run measured and the size justifies the top row |
+| agent-hamza (older) | gemma-4-26b-a4b-iq2_xxs | 90 | 90 | 90 | the model before the change; 26B mixture of experts, ~89.6 tok/s |
 | agent-eray | qwen2.5-coder:7b | 80 | 55 | 70 | 7B code model; reasoning measured 50 |
 | agent-can | qwen2.5-coder:7b | 80 | 55 | 70 | same model as agent-eray |
 | agent-okan | qwen2.5-coder:7b-instruct-q3_K_M | 75 | 50 | 65 | same model, stronger (3-bit) quantization |

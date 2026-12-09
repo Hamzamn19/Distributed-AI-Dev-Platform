@@ -143,3 +143,18 @@ def add_item(item: ItemIn) -> dict:
     main = main.replace("from pydantic import BaseModel", "from pydantic import BaseModel, Field")
     report = acceptance.run(make_app(tmp_path, **{"backend/main.py": main}), ["items"])
     assert results_by_step(report, "items")["create"] == "pass", report["checks"]
+
+
+def test_an_answer_that_is_not_json_fails_one_check_and_the_rest_still_run(tmp_path):
+    folder = make_app(tmp_path)
+    main = (folder / "backend" / "main.py").read_text()
+    main = main.replace(
+        'app = FastAPI(title="Generated app")',
+        'app = FastAPI(title="Generated app")\n'
+        'from fastapi.responses import PlainTextResponse\n\n'
+        '@app.get("/api/notes")\ndef notes():\n    return PlainTextResponse("ok")\n')
+    (folder / "backend" / "main.py").write_text(main)
+    report = acceptance.run(folder, ["items", "notes"])
+    assert report["started"] is True  # not "does not start": the check must not crash
+    assert results_by_step(report, "notes")["list"] == "fail"
+    assert results_by_step(report, "items")["delete"] == "pass"

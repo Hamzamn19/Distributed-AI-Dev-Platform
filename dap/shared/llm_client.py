@@ -62,7 +62,11 @@ ATTEMPTS = 2  # first try + one retry
 MOCK_TEXT = "mock response"
 
 # Same shape the decomposer asks the model for (member guide, agreement 2).
+# Contract section 8: the mock answer carries "records" too. They name the one
+# table of the mock application in dap/worker/executor.py (MOCK_FILES, "items"),
+# so the mock flow exercises the "Records: ..." line and its acceptance checks.
 MOCK_JSON = {
+    "records": ["items"],
     "tasks": [
         {
             "key": "T1",

@@ -1583,7 +1583,12 @@ def _hunks(body: str) -> list[tuple[str, str]]:
         closing = _REPLACE_END.search(new)
         if closing:
             new = new[:closing.start()]
-        hunks.append((part[:split.start()], new))
+        old = part[:split.start()]
+        if old.strip() == new.strip():
+            raise ValueError(
+                "a SEARCH part and its REPLACE lines are identical: that patch changes "
+                "nothing. Write the lines as they must be AFTER the fix.")
+        hunks.append((old, new))
     return hunks
 
 PATCH_FORMAT = (

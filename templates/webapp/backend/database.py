@@ -21,6 +21,10 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
   Add 3 to 5 realistic sample records per table, so the app is not empty at first start.
 - Name every table in the plural (<things>, for example students, loans): the functions
   below take their names from it.
+  Sample data must leave the app usable: when a rule limits something (an occupied
+  table, a suspended member, a book with no copies, a loan limit), do not make every
+  record hit the limit - keep at least one free table, one member who can borrow, one
+  available dish - or the first form of the page answers 400 on a fresh database.
 - Every table has an INTEGER PRIMARY KEY AUTOINCREMENT column named "id"; links between
   tables are <thing>_id INTEGER REFERENCES <things>(id); use NOT NULL, UNIQUE, CHECK
   and DEFAULT where the requirement implies them; dates as ISO text (YYYY-MM-DD).
@@ -38,6 +42,9 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
 - Business rules of the requirement (limits, states, dates, stock, duplicates) are checked
   here and raise ValueError("short English message"); the API turns it into HTTP 400.
   Actions of the requirement (for example complete_<thing>, assign_<thing>) are functions too.
+- delete_<thing> undoes what add_<thing> did (frees a table, gives a copy back, ...) or
+  raises ValueError while the record still matters (an active loan): a plain DELETE that
+  leaves the app in a state its own rules forbid is wrong.
 """
 
 from backend.db import (connect, execute, fetch_all, fetch_one, insert_row, search_rows,
