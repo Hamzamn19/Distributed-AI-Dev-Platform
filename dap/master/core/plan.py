@@ -170,8 +170,9 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
     rules = _detail(brief, "rules")
     actions = _detail(brief, "actions")
     # The shared names, each only on the cards that use it.
-    computed_db = _shared(brief, "Computed values (never table columns; list_ and get_ "
-                                 "add them to every record they answer)", "computed")
+    computed_db = _shared(brief, "Computed values (never table columns; every function "
+                                 "that answers records, list_, get_, add_ and update_, adds "
+                                 "them to each record)", "computed")
     computed = _shared(brief, "Computed values in every record", "computed")
     stats_db = _shared(brief, "One function for the dashboard answers a dict with exactly "
                               "these keys", "stats", ", ")

@@ -9,8 +9,9 @@ Rules every agent follows (<thing> is a record name of the requirement, <things>
       fetch_all(sql, params=()) -> list[dict]
       fetch_one(sql, params=()) -> dict | None
       execute(sql, params=()) -> int        INSERT: the new id; UPDATE/DELETE: changed rows
-      search_rows(table, columns, search=None) -> list[dict]   a whole list_<things>: newest
-          first, a search keeps the rows whose text columns contain it (SQL in the right order)
+      search_rows(table, columns, search=None, order="id DESC") -> list[dict]   a whole
+          list_<things>: newest first, or in the order the requirement names (order="<column>");
+          a search keeps the rows whose text columns contain it (SQL in the right order)
       update_row(table, row_id, values: dict) -> dict | None   a whole update_<thing>: sets the
           given columns (None ones are kept), answers the row after it, None when missing
 - init_db() creates every table with CREATE TABLE IF NOT EXISTS and may run any number
@@ -63,6 +64,7 @@ def init_db() -> None:
 # search_rows, naming the text columns its search looks in; do not build that SQL by hand:
 #     def list_<things>(search: str | None = None) -> list[dict]:
 #         return search_rows("<things>", ["<text column>", "<other text column>"], search)
+# (a requirement that names an order, for example "sorted by number", adds order="number")
 # and every update with the ready update_row, after the checks of its rules; do not build
 # that UPDATE SQL by hand:
 #     def update_<thing>(<thing>_id: int, <field>, <field>) -> dict | None:
