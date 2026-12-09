@@ -490,16 +490,20 @@ if missing:
              + ". Write list_/get_/add_/update_/delete_ for every table." + why)
 
 
-def call(name, *args, **kwargs):
-    """Call a function of database.py; a broken business rule (ValueError) is allowed."""
+def call(function_name, /, *args, **kwargs):
+    """Call a function of database.py; a broken business rule (ValueError) is allowed.
+
+    function_name is positional-only: a record field called "name" comes in kwargs
+    (trial 16 of 9 December: update_contact(..., name=...) crashed the check itself).
+    """
     try:
-        return getattr(database, name)(*args, **kwargs)
+        return getattr(database, function_name)(*args, **kwargs)
     except (ValueError, sqlite3.IntegrityError):  # a rule or a constraint said no: fine
         return None
     except Exception as exc:
         traceback.print_exc()
         shown = ", ".join([repr(a) for a in args] + [f"{k}={v!r}" for k, v in kwargs.items()])
-        sys.exit(f"{name}({shown}) fails: {type(exc).__name__}: {exc}")
+        sys.exit(f"{function_name}({shown}) fails: {type(exc).__name__}: {exc}")
 
 
 def sample(parameter, second=False):

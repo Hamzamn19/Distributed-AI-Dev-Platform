@@ -1015,3 +1015,16 @@ def test_a_group_keeps_at_most_five_new_tests_and_a_failure_of_the_app_stays():
         files, problem.replace("The application itself fails", "Fix the tests"), kept) == 1
     assert "def test_number_0" not in files.files[0].content
     assert executor.drop_failing_new_tests(files, "FAILED tests/test_app.py::test_old", kept) == 0
+
+
+def test_the_database_check_passes_a_field_called_name_by_keyword():
+    # Trial 16 of 9 December: update_contact(contact_id, **fields) with a "name" field
+    # crashed the check itself ("call() got multiple values for argument 'name'").
+    database = MOCK_FILES["backend/database.py"].replace(
+        'def update_item(item_id: int, name: str) -> dict | None:\n'
+        '    execute("UPDATE items SET name = ? WHERE id = ?", (name, item_id))',
+        'def update_item(item_id: int, **fields) -> dict | None:\n'
+        '    execute("UPDATE items SET name = ? WHERE id = ?", (fields["name"], item_id))')
+    assert "**fields" in database
+    task = payload("database", targets=("backend/database.py",), deps=())
+    assert executor.verify(task, output(backend__database_py=database)) is None
