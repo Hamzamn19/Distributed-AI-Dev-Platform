@@ -1512,6 +1512,24 @@ def _read_answer(text: str, payload: DapTaskPayload) -> DapTaskOutput:
 
     An answer in the older JSON shape {"summary", "files"} is read too.
     """
+    # A small model often forgets the "=== END FILE ===" line and closes its file
+    # with a Markdown fence instead (LFM 2.5 trials of 9 December: the fence is the
+    # last line of the answer). When every FILE block after the first one is closed
+    # properly, or when there is exactly one unterminated block that ends the answer,
+    # the closing fence ends the file, not the code inside it.
+    tail = text.rstrip()
+    if "=== FILE:" in text and not _FILE_BLOCK.search(text) and tail.endswith("```"):
+        start = text.rfind("=== FILE:")
+        path = text[start:].splitlines()[0]
+        body = text[text.find("\n", start) + 1 : tail.rfind("```")]
+        body = clean_content(body)  # a whole-file ```python fence after the marker line
+        if body.lstrip().startswith("```"):  # an opening fence only (its pair was cut)
+            body = body.split("\n", 1)[1]
+        summary = _SUMMARY.search(text)
+        files = [GeneratedFile(path=path.split(":", 1)[1].split("=")[0].strip(),
+                               content=clean_content(body))]
+        return DapTaskOutput(summary=summary["summary"] if summary else payload.title,
+                             files=files)
     blocks = list(_FILE_BLOCK.finditer(text))
     if blocks:
         summary = _SUMMARY.search(text)
