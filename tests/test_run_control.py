@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 import dap.master.a2a_client as a2a_client
-from dap.master.core import acceptance, integrator, orchestrator
+from dap.master.core import acceptance, integrator, orchestrator, taskcheck
 from dap.master.db import database, repositories, results
 from dap.master.main import app
 from dap.shared.enums import (
@@ -39,7 +39,6 @@ from dap.shared.schemas import (
 )
 from dap.worker.executor import Executor, live_progress
 import dap.worker.executor as executor_module
-from dap.master.core import followup as followup_module
 
 CHANGE = "Add a due date to every task and sort the list by it."
 
@@ -64,6 +63,8 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(integrator, "WORKSPACE_ROOT", tmp_path / "workspace")
     monkeypatch.setattr(integrator, "TEMPLATE_DIR", tmp_path / "no-template")
     monkeypatch.setattr(acceptance, "check", lambda pid, records=(): dict(STARTED))
+    # these fake workers answer plain text: the per-task check is tested in test_orchestrator.py
+    monkeypatch.setattr(taskcheck, "check_task", lambda *args, **kwargs: [])
     monkeypatch.setenv("AGENT_TOKEN", "t")
     monkeypatch.setenv("LLM_MOCK", "0")  # no .env of the machine (a real .env sets LLM_MOCK=1)
     yield
@@ -100,16 +101,26 @@ def make_project(assign: bool = True) -> str:
 class FakeA2A:
     """Answers like workers; `fail_sends` fails the first N sends of one type."""
 
-    def __init__(self, polls=1, fail_sends=()):
+    def __init__(self, polls=1, fail_sends=(), stream=0):
         self.polls, self.fail_sends = polls, dict(fail_sends)
+        self.stream = stream  # get_task answers WORKING for this many polls
+        self._streamed = 0
         self.tasks: dict[str, list] = {}
-        self.sent: list[tuple[str, object]] = []
+        self.sent: list[tuple] = []
         self.remote_ids: list[str] = []
         self.cancelled: list[str] = []
 
+    def get_progress(self, url, remote_id, token):
+        """The live view of the worker: while the model streams, the tokens grow."""
+        if not self.stream:
+            return {}
+        self._streamed += 1
+        return {"round": 1, "type": "code", "generatedTokens": self._streamed * 10,
+                "current_file": "x.py", "tail": ""}
+
     def send_task(self, url, payload, token):
         remote_id = f"remote-{len(self.sent)}"
-        self.sent.append((url, payload))
+        self.sent.append((url, payload, token))
         self.remote_ids.append(remote_id)
         self.tasks[remote_id] = [payload, 0]
         return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.SUBMITTED))
@@ -130,7 +141,7 @@ class FakeA2A:
             for p in payload.target_files], prompt_tokens=5, completion_tokens=7, duration_ms=9)
         return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.COMPLETED),
                        artifacts=[Artifact(artifact_id="a", name="result",
-                                           parts=[Part(data=output.model_dump(mode="json"))])])
+                                           parts=[Part(data=output.to_wire())])])
 
     def cancel_task(self, url, remote_id, token):
         self.cancelled.append(remote_id)
@@ -277,18 +288,6 @@ def test_the_worker_cancels_a_queued_task_before_it_starts(db):
 
 def test_a_cancelled_run_asks_its_workers_to_stop(db):
     pid = make_project()
-    fake = FakeA2A()
-    agent("a1"), agent("a2")
-    threading.Timer(0.05, orchestrator.cancel, args=(pid,)).start()
-    orchestrator.run_project(pid, client=fake, poll_interval=0.02, task_timeout=60)
-    assert repositories.get_project(pid).status == ProjectStatus.FAILED
-    assert fake.cancelled, "the master must send A2A CancelTask to the workers it sent to"
-    assert set(fake.cancelled) <= {remote for remote, _ in
-                                   [(f"remote-{i}") for i in range(len(fake.sent))]}
-
-
-def test_a_cancelled_run_asks_its_workers_to_stop(db):
-    pid = make_project()
     fake = FakeA2A(polls=2)  # the first task is still working when Cancel is pressed
 
     def cancel_on_first_send(url, payload, token):
@@ -323,7 +322,7 @@ def test_a_worker_failure_is_retried_on_a_different_agent_within_the_run(db):
     assert "retry after: boom" in reasons
     retry_events = [e for e in _events(pid) if e[0] == "task_retry"]
     assert len(retry_events) == 2
-    assert statuses(pid).count(TaskStatus.COMPLETED) == 4
+    assert statuses(pid).count(TaskStatus.COMPLETED) == 7  # 4 tasks + 3 code reviews
 
 
 def test_a_failure_with_no_other_agent_is_not_retried(db):
@@ -339,7 +338,7 @@ def test_a_failure_with_no_other_agent_is_not_retried(db):
     assert status == ProjectStatus.FAILED
     tasks = {t.type.value: t for t in repositories.list_tasks(pid)}
     assert tasks["database"].attempt == 1  # no other agent: no retry within the run
-    assert [p.type.value for _, p in fake.sent].count("database") == 1
+    assert [p.type.value for _, p, _ in fake.sent].count("database") == 1
 
 
 def _events(pid):
@@ -379,8 +378,12 @@ def test_a_run_with_only_busy_agents_is_queued_and_starts_when_one_is_free(db, m
         threading.Event().wait(0.05)
     assert repositories.get_project(pid).status == ProjectStatus.COMPLETED
     assert not orchestrator.is_queued(pid)
-    assert [p.type.value for _, p in fake.sent] == ["database", "backend", "frontend",
-                                                    "testing"]
+    # the testing task runs on the master itself (no A2A round-trip), so it is not sent
+    assert [p.type.value for _, p, _ in fake.sent if p.type != TaskType.CODE_REVIEW] \
+        == ["database", "backend", "frontend"]
+    assert repositories.get_task([t.id for t in repositories.list_tasks(pid)
+                                  if t.type == TaskType.TESTING][0]).status \
+        == TaskStatus.COMPLETED
     events = [e[0] for e in _events(pid)]
     assert "run_queued" in events and "run_started_from_queue" in events
 
@@ -392,15 +395,28 @@ def test_a_run_without_any_registered_agent_starts_at_once(db):
     assert answer.status_code == 202
     assert not orchestrator.is_queued(pid)  # no agents at all: the old behaviour
     assert orchestrator.is_running(pid)
-    for _ in range(100):  # the thread must end before the test tears the database down;
-        # "could not send" is retried on the other agent, so the run takes some rounds
+    for _ in range(400):  # the thread must end before the test tears the database down;
+        # "could not send" is retried on the other agent (3 tries per task), about 30 s here
         if not orchestrator.is_running(pid):
             break
         threading.Event().wait(0.3)
     assert repositories.get_project(pid).status == ProjectStatus.FAILED  # no worker answered
 
 
-def test_cancel_removes_a_queued_project(db):
+def test_a_task_still_generating_is_not_timed_out(db):
+    """The timeout is for a silent worker. While the worker's progress token count
+    keeps growing the task is alive: its deadline is extended, until three timeouts
+    in total are spent (Hamza's operational audit)."""
+    pid = make_project()
+    fake = FakeA2A(polls=40, stream=40)  # writes for ~0.8 s at a 0.02 s poll
+    agent("a1")
+    status = orchestrator.run_project(pid, client=fake, poll_interval=0.02,
+                                      task_timeout=0.3)
+    assert status == ProjectStatus.COMPLETED, \
+        "a task the worker is still writing must not fail at the first timeout"
+
+
+def test_a_task_that_never_finishes_times_out(db):
     pid = make_project()  # the agents are registered here, then made busy
     agent("a1", AgentStatus.BUSY), agent("a2", AgentStatus.BUSY)
     orchestrator.enqueue_run(pid)
@@ -424,7 +440,7 @@ def test_the_live_report_tracks_the_current_file_and_the_tail():
     report(30, "intro\n=== FILE: backend/api.py ===\nimport fastapi\n...code code")
     progress = executor_module.live_progress("t9")
     assert progress["current_file"] == "backend/api.py"
-    assert progress["generated_tokens"] == 30
+    assert progress["generatedTokens"] == 30
     assert progress["tail"].endswith("code")
     report(40, "=== FILE: backend/database.py ===\nCREATE TABLE")
     assert executor_module.live_progress("t9")["current_file"] == "backend/database.py"
@@ -522,7 +538,7 @@ def test_the_master_live_endpoint_proxies_the_worker(db, monkeypatch):
         id="rev1", type=TaskType.REVISION, title="t", description="d")])
     repositories.assign_task(task.id, "a1", "live")
     repositories.set_task_status(task.id, TaskStatus.IN_PROGRESS, remote_task_id="r1")
-    progress = {"round": 1, "type": "revision", "generated_tokens": 120, "tail": "=== FILE: b"}
+    progress = {"round": 1, "type": "revision", "generatedTokens": 120, "tail": "=== FILE: b"}
 
     def fake_get_progress(url, remote_id, token):
         # the endpoint must ask the worker for THIS task's remote id, not a leftover

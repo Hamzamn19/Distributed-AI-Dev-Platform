@@ -70,6 +70,21 @@ def get_task_result(task_id: str, *, run_id: str) -> TaskResult | None:
         return _payload(record) if record is not None else None
 
 
+def delete_task_result(task_id: str, *, run_id: str) -> bool:
+    """Drop the stored result of this task in this run (True when one existed).
+
+    The master uses it before it sends a task back after a code review: the
+    re-answer is a different, better result for the same task/run, and the
+    store would otherwise reject it ("a different result already exists").
+    """
+    with SessionLocal.begin() as session:
+        record = session.get(TaskResultModel, _result_id(task_id, run_id))
+        if record is None:
+            return False
+        session.delete(record)
+        return True
+
+
 def list_project_results(project_id: str) -> list[TaskResult]:
     """Every stored result of a project's tasks, oldest first."""
     with SessionLocal() as session:

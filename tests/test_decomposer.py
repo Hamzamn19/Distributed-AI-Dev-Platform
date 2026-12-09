@@ -141,3 +141,11 @@ def test_the_visual_style_rides_on_the_frontend_task(monkeypatch):
     (frontend_default,) = [t for t in decomposer.decompose(REQUIREMENT)
                            if t.type == TaskType.FRONTEND]
     assert "data-theme" not in frontend_default.description
+
+
+def test_records_given_as_a_string_are_ignored(monkeypatch):
+    # A model that answers "records": "customers" must not turn it into letters.
+    text = json.dumps({"records": "customers", "tasks": decomposer.FALLBACK_TASKS})
+    monkeypatch.setattr(decomposer, "chat", lambda *a, **k: _answer(text))
+    tasks = decomposer.decompose(REQUIREMENT)
+    assert "Records:" not in " ".join(t.description for t in tasks)

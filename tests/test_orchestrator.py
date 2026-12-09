@@ -6,20 +6,30 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from dap.master.a2a_client import A2AError
-from dap.master.core import acceptance, integrator, orchestrator
+from dap.master.config import get_settings
+from dap.master.core import acceptance, integrator, orchestrator, taskcheck
 from dap.master.db import database, repositories, results
+from dap.master.db.models import EventModel
 from dap.master.main import app
-from dap.shared.enums import A2ATaskState, AgentStatus, ProjectStatus, TaskStatus, TaskType
+from dap.shared.enums import (
+    MAX_TASK_ATTEMPTS,
+    A2ATaskState,
+    AgentStatus,
+    ProjectStatus,
+    TaskStatus,
+    TaskType,
+)
 from dap.shared.schemas import (
     A2ATask,
     AgentRegister,
     Artifact,
     Capabilities,
     DapTaskOutput,
+    DapTaskPayload,
     GeneratedFile,
     Message,
     Part,
@@ -50,6 +60,8 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(integrator, "WORKSPACE_ROOT", tmp_path / "workspace")
     monkeypatch.setattr(integrator, "TEMPLATE_DIR", tmp_path / "no-template")
     monkeypatch.setattr(acceptance, "check", lambda pid, records=(): dict(STARTED))
+    # the testing task runs on the master; most tests do not need a real pytest
+    monkeypatch.setattr(orchestrator.testrun, "run_tests", lambda pid: "3 passed, 0 failed")
     yield
     engine.dispose()
 
@@ -81,11 +93,24 @@ APP = [("db", TaskType.DATABASE, [], "a1"), ("api", TaskType.BACKEND, ["db"], "a
        ("ui", TaskType.FRONTEND, ["api"], "a1"), ("test", TaskType.TESTING, ["api", "ui"], "a2")]
 
 
-class FakeA2A:
-    """Answers like workers: each task is completed after `polls` status requests."""
+# Files that pass the sketch check without records; BROKEN is not even Python.
+GOOD = {
+    "database": "def init_db():\n    pass\n",
+    "backend": '@app.get("/api/stats")\ndef stats():\n    return {}\n',
+    "frontend": "<html></html>\n",
+    "testing": "def test_app():\n    assert True\n",
+}
+BROKEN = "def (:\n"
 
-    def __init__(self, polls=1, fail=(), never=(), unreachable=()):
+
+class FakeA2A:
+    """Answers like workers: each task is completed after `polls` status requests.
+    `answers` gives the file text of the first answers for a task type, in order;
+    later answers are GOOD."""
+
+    def __init__(self, polls=1, fail=(), never=(), unreachable=(), answers=None):
         self.polls, self.fail, self.never, self.unreachable = polls, fail, never, unreachable
+        self.answers = answers or {}
         self.tasks: dict[str, list] = {}
         self.events: list[tuple[str, str]] = []
         self.sent = []
@@ -93,7 +118,7 @@ class FakeA2A:
 
     def send_task(self, url, payload, token):
         remote_id = f"remote-{len(self.sent)}"
-        self.sent.append((url, payload))
+        self.sent.append((url, payload, token))
         self.tasks[remote_id] = [payload, 0]
         self.events.append(("send", payload.type.value))
         return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.SUBMITTED))
@@ -113,12 +138,23 @@ class FakeA2A:
             return A2ATask(id=remote_id, status=TaskStatusA2A(
                 state=A2ATaskState.FAILED,
                 message=Message(message_id="m", role="ROLE_AGENT", parts=[Part(text="model broke")])))
+        if payload.type.value == "code_review":  # a review answers text, no files
+            output = DapTaskOutput(summary="OK: the files follow the sketch.", files=[],
+                                   prompt_tokens=5, completion_tokens=7, duration_ms=9)
+            return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.COMPLETED),
+                           artifacts=[Artifact(artifact_id="a", name="result",
+                                               parts=[Part(data=output.to_wire())])])
+        text = GOOD[payload.type.value]
+        answers = self.answers.get(payload.type.value, [])
+        sends = sum(1 for _, sent, _ in self.sent if sent.task_id == payload.task_id)
+        if sends <= len(answers):
+            text = answers[sends - 1]
         output = DapTaskOutput(summary=f"{payload.type.value} done", files=[
-            GeneratedFile(path=p, content=f"{payload.type.value} by {url}\n")
-            for p in payload.target_files], prompt_tokens=5, completion_tokens=7, duration_ms=9)
+            GeneratedFile(path=p, content=text) for p in payload.target_files],
+            prompt_tokens=5, completion_tokens=7, duration_ms=9)
         return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.COMPLETED),
                        artifacts=[Artifact(artifact_id="a", name="result",
-                                           parts=[Part(data=output.model_dump(mode="json"))])])
+                                           parts=[Part(data=output.to_wire())])])
 
 
 def statuses(pid):
@@ -136,21 +172,79 @@ def test_dependencies_decide_the_order_and_files_are_passed_on(db):
     pid, _ = project(*APP)
     fake = FakeA2A()
     assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
-    assert [p.type.value for _, p in fake.sent] == ["database", "backend", "frontend", "testing"]
-    backend = fake.sent[1][1]
+    code = [p for _, p, _ in fake.sent if p.type != TaskType.CODE_REVIEW]  # reviews ride along
+    # the testing task never travels: the master runs the fixed suite itself
+    assert [p.type.value for p in code] == ["database", "backend", "frontend"]
+    backend = code[1]
     assert [f.path for f in backend.dependency_files] == ["backend/database.py"]
     assert backend.target_files == ["backend/main.py"]
     assert "library" in backend.requirement_text
     assert set(statuses(pid).values()) == {TaskStatus.COMPLETED}
     assert repositories.get_project(pid).status == ProjectStatus.COMPLETED
-    assert len(results.list_project_results(pid)) == 4
+    assert len(results.list_project_results(pid)) == 7  # 4 tasks (testing local) + 3 reviews
     page = integrator.read_file(pid, "frontend/index.html")
     assert page.startswith('<!-- Written by a1 (a1, model m) - frontend task "frontend task", ')
-    assert page.endswith(" -->\nfrontend by http://a1:9000\n")
+    assert page.endswith(" -->\n" + GOOD["frontend"])
     log = git_log(pid)
-    assert len(log) == 4
+    assert len(log) == 3  # no testing commit: the master changed no file
     assert log[-1] == "database: database task (by a1)"
     assert all(t.attempt == 1 for t in repositories.list_tasks(pid))
+
+
+def test_a_task_failing_the_check_every_time_is_kept_after_its_attempts(db):
+    agent("a1"), agent("a2")
+    pid, ids = project(*APP)
+    # The database and backend answers are not Python, so the sketch check fails
+    # them every time: each is sent MAX_TASK_ATTEMPTS times, then kept.
+    broken = [BROKEN] * MAX_TASK_ATTEMPTS
+    fake = FakeA2A(answers={"database": broken, "backend": broken})
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    sent = [p.type.value for _, p, _ in fake.sent]
+    assert sent.count("database") == sent.count("backend") == MAX_TASK_ATTEMPTS
+    assert sent.count("frontend") == 1  # no records: the frontend has nothing to check
+    assert set(statuses(pid).values()) == {TaskStatus.COMPLETED}
+    assert len(results.list_project_results(pid)) == 7  # 4 tasks + 3 code reviews
+    with results.SessionLocal() as session:
+        events = session.scalars(select(EventModel).where(EventModel.type == "task_check")).all()
+    database = [e.message for e in events if e.task_id == ids["db"]]
+    assert "backend/database.py is not valid Python" in database[0]
+    assert database[-1].endswith(f"kept after {MAX_TASK_ATTEMPTS} attempts")
+    frontend = [e.message for e in events if e.task_id == ids["ui"]]
+    assert frontend == ["frontend task: the output matches the sketch"]
+
+
+def test_a_failed_check_sends_the_task_back_with_the_problems_and_keeps_the_fixed_answer(db):
+    agent("a1")
+    pid, ids = project(("db", TaskType.DATABASE, [], "a1"))
+    fake = FakeA2A(answers={"database": [BROKEN]})
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    # The same worker gets the task again; the problems are in the second description.
+    # (A third send is the code_review task the master queues once the task is kept.)
+    code_sends = [(url, p) for url, p, _ in fake.sent if p.type != TaskType.CODE_REVIEW]
+    assert [url for url, _ in code_sends] == ["http://a1:9000"] * 2
+    first, second = (payload for _, payload in code_sends)
+    assert first.description == "d"
+    assert second.description.startswith("d\n\nThe previous answer failed these checks.")
+    assert "- backend/database.py is not valid Python" in second.description
+    assert repositories.get_task(ids["db"]).attempt == 2
+    assert integrator.read_file(pid, "backend/database.py").endswith(GOOD["database"])
+    assert len([r for r in results.list_project_results(pid) if r.files]) == 1
+    with results.SessionLocal() as session:
+        events = session.scalars(select(EventModel).where(EventModel.type == "task_check")).all()
+    assert "sent back to a1 (attempt 2 of 3)" in events[0].message
+    assert "the output matches the sketch" in events[-1].message  # task or its review
+
+
+def test_a_check_that_crashes_does_not_fail_the_task(db, monkeypatch):
+    agent("a1"), agent("a2")
+    pid, _ = project(*APP)
+
+    def broken(task_type, files, records):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(taskcheck, "check_task", broken)
+    assert orchestrator.run_project(pid, client=FakeA2A(), poll_interval=0) == ProjectStatus.COMPLETED
+    assert len(results.list_project_results(pid)) == 7  # 4 tasks + 3 code reviews
 
 
 def test_an_application_that_does_not_start_fails_the_project(db, monkeypatch):
@@ -179,12 +273,15 @@ def test_a_second_run_sends_the_failed_tasks_again(db):
         == ProjectStatus.FAILED
     again = FakeA2A()
     assert orchestrator.run_project(pid, client=again, poll_interval=0) == ProjectStatus.COMPLETED
-    assert [p.type.value for _, p in again.sent] == ["database", "backend", "frontend", "testing"]
+    assert [p.type.value for _, p, _ in again.sent if p.type != TaskType.CODE_REVIEW] \
+        == ["database", "backend", "frontend"]
     assert set(statuses(pid).values()) == {TaskStatus.COMPLETED}
     tries = {t.type.value: t.attempt for t in repositories.list_tasks(pid)}
     # Sprint 4: the first run retried the database task within the run (attempts 1-3,
-    # always the same failure), so "Run again" makes attempt 4.
-    assert tries == {"database": 4, "backend": 1, "frontend": 1, "testing": 1}
+    # always the same failure), so "Run again" makes attempt 4. The testing task runs
+    # on the master in both runs: it stays at attempt 1.
+    assert {k: v for k, v in tries.items() if k != "code_review"} \
+        == {"database": 4, "backend": 1, "frontend": 1, "testing": 1}
 
 
 def test_a_failed_dependency_fails_the_tasks_after_it(db):
@@ -193,7 +290,7 @@ def test_a_failed_dependency_fails_the_tasks_after_it(db):
     fake = FakeA2A(fail=("database",))
     assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.FAILED
     # Sprint 4: the run retries the database task on the other agent, 3 attempts in total.
-    assert [p.type.value for _, p in fake.sent] == ["database"] * 3
+    assert [p.type.value for _, p, _ in fake.sent] == ["database"] * 3
     assert set(statuses(pid).values()) == {TaskStatus.FAILED}
     errors = {r.error for r in results.list_project_results(pid)}
     assert errors == {"model broke", "dependency failed"}
@@ -243,7 +340,7 @@ def test_one_agent_can_take_several_tasks(db):
     pid, _ = project(*[(k, t, d, "only") for k, t, d, _ in APP])
     fake = FakeA2A()
     assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
-    assert {url for url, _ in fake.sent} == {"http://only:9000"}
+    assert {url for url, _, _ in fake.sent} == {"http://only:9000"}
 
 
 def test_start_run_refuses_a_second_run_of_the_same_project(monkeypatch):
@@ -320,13 +417,13 @@ def test_run_results_and_files_endpoints(db, monkeypatch):
 
     orchestrator.run_project(pid, client=FakeA2A(), poll_interval=0)
     listed = client.get(f"/api/v1/projects/{pid}/results").json()
-    assert len(listed) == 4 and all(r["success"] for r in listed)
+    assert len(listed) == 7 and all(r["success"] for r in listed)  # 4 tasks + 3 reviews
     files = client.get(f"/api/v1/projects/{pid}/files").json()
     assert "backend/main.py" in files and not any(f.startswith(".git") for f in files)
     content = client.get(f"/api/v1/projects/{pid}/files/backend/main.py")
     assert content.status_code == 200
     assert content.text.startswith("# Written by a2 (a2, model m) - backend task")
-    assert content.text.endswith("\nbackend by http://a2:9000\n")
+    assert content.text.endswith(GOOD["backend"])
     assert client.get(f"/api/v1/projects/{pid}/files/..%2F..%2Frun.db").status_code == 404
     assert client.get(f"/api/v1/projects/{pid}/files/.git/config").status_code == 404
     assert client.get(f"/api/v1/projects/{pid}/files/missing.py").status_code == 404
@@ -345,30 +442,28 @@ def test_a_task_gets_the_files_of_every_earlier_task_in_its_chain(db):
     pid, _ = project(*APP)
     fake = FakeA2A()
     orchestrator.run_project(pid, client=fake, poll_interval=0)
-    testing = [p for _, p in fake.sent if p.type.value == "testing"][0]
-    assert sorted(f.path for f in testing.dependency_files) == [
-        "backend/database.py", "backend/main.py", "frontend/index.html"]
+    frontend = [p for _, p, _ in fake.sent if p.type.value == "frontend"][0]
+    # the whole chain travels with the task: database.py through the backend task
+    assert sorted(f.path for f in frontend.dependency_files) == [
+        "backend/database.py", "backend/main.py"]
 
 
-def test_parallel_mode_starts_testing_while_frontend_still_runs(db, monkeypatch):
-    """RUN_MODE=parallel: frontend and testing are sent together after the backend,
-    even though the frontend has not finished (the tests hit the API, not the UI)."""
+def test_parallel_mode_finishes_the_tests_while_the_frontend_still_runs(db, monkeypatch):
+    """RUN_MODE=parallel: the testing task only needs the backend, so the master runs
+    the fixed suite (seconds) while the frontend is still being written by a worker."""
     monkeypatch.setenv("RUN_MODE", "parallel")
     agent("a1"), agent("a2")
     pid, _ = project(*APP)
-    # The frontend never finishes, so a sequential run would never send the testing task.
+    # The frontend never finishes: a sequential run would keep the tests waiting.
     fake = FakeA2A(never=("frontend",))
     status = orchestrator.run_project(pid, client=fake, poll_interval=0, task_timeout=0.1)
-    sent_types = [p.type.value for _, p in fake.sent]
-    # The frontend was still working when the testing task was sent. Sprint 4: the
-    # frontend timeouts are retried on the other agent, 3 attempts in total.
-    assert sent_types[:4] == ["database", "backend", "frontend", "testing"]
-    assert sent_types.count("frontend") == 3
-    # The frontend was still working when the testing task was sent.
-    assert fake.events.count(("done", "frontend")) == 0
-    assert status in (ProjectStatus.FAILED,)
-    assert statuses(pid)["testing"] in (TaskStatus.IN_PROGRESS, TaskStatus.COMPLETED, TaskStatus.FAILED)
+    sent_types = [p.type.value for _, p, _ in fake.sent if p.type != TaskType.CODE_REVIEW]
+    assert sent_types.count("frontend") == 3  # the timeouts are retried, 3 attempts
+    assert "testing" not in sent_types  # the tests never travel to a worker
+    # the backend finished -> the tests ran on the master while the frontend hung
+    assert statuses(pid)["testing"] == TaskStatus.COMPLETED
     assert statuses(pid)["frontend"] == TaskStatus.FAILED
+    assert status == ProjectStatus.FAILED
 
 
 def test_sequential_mode_still_waits_for_the_frontend(db, monkeypatch):
@@ -378,7 +473,7 @@ def test_sequential_mode_still_waits_for_the_frontend(db, monkeypatch):
     pid, _ = project(*APP)
     fake = FakeA2A(never=("frontend",))
     status = orchestrator.run_project(pid, client=fake, poll_interval=0, task_timeout=0.1)
-    sent_types = [p.type.value for _, p in fake.sent]
+    sent_types = [p.type.value for _, p, _ in fake.sent]
     assert "testing" not in sent_types
     assert status == ProjectStatus.FAILED
     assert statuses(pid)["testing"] == TaskStatus.FAILED
@@ -411,3 +506,229 @@ def test_cancel_closes_a_run_the_master_lost_and_refuses_an_idle_project(db):
     client = TestClient(app)
     assert client.post(f"/api/v1/projects/{pid}/cancel").status_code == 409
     assert client.post("/api/v1/projects/nope/cancel").status_code == 404
+
+
+# ------------------------------------------------------- (9) the context digest
+
+
+def test_the_payload_carries_a_digest_of_the_transitive_files(db):
+    """Sprint 5: the files of the DIRECT dependencies travel in full; the transitive
+    ones are summarized in payload.context_digest (Aider's repo-map idea)."""
+    REAL_DB = ('from backend.db import execute\n'
+               'def init_db():\n'
+               '    execute("CREATE TABLE IF NOT EXISTS items '
+               '(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")\n'
+               'def list_items(search=None):\n    return []\n'
+               'def get_item(item_id):\n    return {}\n'
+               'def add_item(name):\n    return {}\n'
+               'def update_item(item_id, name):\n    return {}\n'
+               'def delete_item(item_id):\n    return True\n')
+    agent("a1"), agent("a2")
+    pid, _ = project(*APP)
+    fake = FakeA2A(answers={"database": [REAL_DB]})
+    orchestrator.run_project(pid, client=fake, poll_interval=0)
+    sent = {p.type.value: p for _, p, _ in fake.sent if p.type != TaskType.CODE_REVIEW}
+    assert sent["backend"].context_digest == ""  # its only dependency is direct
+    digest = sent["frontend"].context_digest  # database.py is transitive here
+    assert "table items(id, name)" in digest
+    assert "Full files also attached: backend/main.py" in digest
+    assert "AUTOINCREMENT" not in digest  # the digest names names, not the whole file
+
+
+def test_the_worker_prompt_shows_the_digest_instead_of_transitive_files():
+    from dap.worker import prompts
+    payload = DapTaskPayload(
+        task_id="t", project_id="p", type=TaskType.TESTING, title="t", description="d",
+        requirement_text="r", target_files=["tests/test_app.py"],
+        dependency_files=[GeneratedFile(path="backend/main.py", content="MAIN"),
+                          GeneratedFile(path="backend/database.py", content="DB")],
+        context_digest="Context summary of the earlier tasks:\n- table items(id, name)\n"
+                       "Full files also attached: backend/main.py")
+    messages = prompts.build_messages(payload)
+    user = messages[1]["content"]
+    assert "MAIN" in user  # a direct dependency stays in full
+    assert "DB" not in user  # the transitive file is summarized instead
+    assert "table items(id, name)" in user
+    # no digest: every dependency file is attached as before
+    payload.context_digest = ""
+    assert "DB" in prompts.build_messages(payload)[1]["content"]
+
+
+# ------------------------------------------------------- (10) the code_review task
+
+
+def test_a_code_review_is_created_and_sent_for_every_code_task(db):
+    agent("a1"), agent("a2")
+    pid, _ = project(*APP)
+    fake = FakeA2A()
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    reviews = [p for _, p, _ in fake.sent if p.type == TaskType.CODE_REVIEW]
+    assert len(reviews) == 3  # one per database/backend/frontend task (contract section 9)
+    assert all(p.target_files == [] for p in reviews)
+    assert reviews[0].dependency_files  # the reviewer sees the files it reviews
+    assert {t.type.value: t.status for t in repositories.list_tasks(pid)
+            if t.type == TaskType.CODE_REVIEW} == {"code_review": TaskStatus.COMPLETED}
+
+
+def test_a_review_with_problems_sends_the_task_back(db):
+    agent("a1")
+    pid, ids = project(("db", TaskType.DATABASE, [], "a1"))
+
+    class ReviewingFake(FakeA2A):
+        def get_task(self, url, remote_id, token):
+            payload, asked = self.tasks[remote_id]
+            self.tasks[remote_id][1] += 1
+            if payload.type == TaskType.CODE_REVIEW and asked == 0:
+                output = DapTaskOutput(
+                    summary="PROBLEMS:\n- the delete route is missing", files=[])
+                return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.COMPLETED),
+                               artifacts=[Artifact(artifact_id="a", name="result",
+                                                   parts=[Part(data=output.to_wire())])])
+            return super().get_task(url, remote_id, token)
+
+    fake = ReviewingFake()
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    sends = [p for _, p, _ in fake.sent if p.type == TaskType.DATABASE]
+    assert len(sends) == 2  # the review sent the database task back once
+    assert "the delete route is missing" in sends[1].description
+    assert repositories.get_task(ids["db"]).attempt == 2
+    with results.SessionLocal() as session:
+        events = session.scalars(
+            select(EventModel).where(EventModel.type == "code_review")).all()
+    assert any("sent back" in e.message for e in events)
+
+
+def test_a_failing_review_never_fails_the_project(db):
+    agent("a1"), agent("a2")
+    pid, _ = project(*APP)
+    fake = FakeA2A(fail=("code_review",))  # every review fails on the worker
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    real = [t.status for t in repositories.list_tasks(pid)
+            if t.type != TaskType.CODE_REVIEW]
+    assert set(real) == {TaskStatus.COMPLETED}
+    assert repositories.get_project(pid).status == ProjectStatus.COMPLETED
+
+
+def test_tasks_travel_with_the_agent_s_own_token(db):
+    """Sprint 5: the master reaches every agent with the token it minted for that
+    agent, falling back to the shared token for agents registered before the change."""
+    from dap.master.db import repositories as repo
+    agent("a1"), agent("a2")
+    repo.set_agent_token("a1", "token-for-a1")
+    pid, _ = project(*APP)
+    fake = FakeA2A()
+    orchestrator.run_project(pid, client=fake, poll_interval=0)
+    tokens = {}
+    for agent_url, payload, token in fake.sent:
+        tokens.setdefault(agent_url.split("//")[1].split(":")[0], set()).add(token)
+    assert tokens["a1"] == {"token-for-a1"}
+    assert tokens["a2"] == {get_settings().agent_token}  # no issued token: the shared one
+
+
+def test_a_review_sends_back_even_when_the_first_answer_was_stored(db):
+    """The reviewed attempt already stored its result; the fixed re-answer is a
+    different result for the same task/run and must replace it, not collide
+    ("a different result already exists" once failed a live run this way)."""
+    agent("a1")
+    pid, ids = project(("db", TaskType.DATABASE, [], "a1"))
+
+    class ReviewingFake(FakeA2A):
+        def get_task(self, url, remote_id, token):
+            payload, asked = self.tasks[remote_id]
+            self.tasks[remote_id][1] += 1
+            if payload.type == TaskType.CODE_REVIEW and asked == 0:
+                output = DapTaskOutput(
+                    summary="PROBLEMS:\n- the delete route is missing", files=[])
+                return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.COMPLETED),
+                               artifacts=[Artifact(artifact_id="a", name="result",
+                                                   parts=[Part(data=output.to_wire())])])
+            return super().get_task(url, remote_id, token)
+
+    fixed = GOOD["database"] + "\n# review fix: added the delete route\n"
+    fake = ReviewingFake(answers={"database": [GOOD["database"], fixed]})
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    assert repositories.get_task(ids["db"]).attempt == 2
+    stored = results.list_task_results(ids["db"])
+    assert len(stored) == 1  # the fixed answer replaced the reviewed one
+    assert stored[0].files[0].content == fixed
+    with results.SessionLocal() as session:
+        failures = session.scalars(select(EventModel).where(
+            EventModel.project_id == pid, EventModel.type == "task_failed")).all()
+    assert failures == []
+
+
+# ------------------------------------------- (11) acceptance failures are fixed in-run
+
+
+def _report(started=True, fails=()):
+    """An acceptance.check answer: fails is a list of (record, step, detail)."""
+    checks = ([{"record": None, "step": "page", "result": "pass", "detail": "GET / -> 200"}]
+              + [{"record": r, "step": s,
+                  "result": "fail" if any(f[0] == r and f[1] == s for f in fails) else "pass",
+                  "detail": d} for r, s, d in fails])
+    return {"started": started, "error": None, "checks": checks,
+            "passed": len(checks) - len(fails), "failed": len(fails),
+            "rules": 0, "summary": f"{len(checks) - len(fails)} of {len(checks)} checks passed"}
+
+
+def test_an_acceptance_failure_sends_the_owner_back_once(db, monkeypatch):
+    """A live run finished 'completed' while every PUT returned 500: the app ran,
+    so the old gate shrugged. Now the owning task gets the failing details and
+    answers again inside the same run - exactly one automatic round."""
+    agent("a1"), agent("a2")
+    pid, ids = project(*APP)
+    reports = iter([
+        _report(fails=[("books", "update", "PUT /api/books/5 -> 500 Internal Server Error"),
+                       (None, "page", "GET / -> 200")]),  # a failed page check + a failed API
+        _report(),  # the fixed answers pass
+    ])
+    seen = []
+
+    def fake_check(project_id, records):
+        report = next(reports)
+        seen.append(report)
+        return report
+
+    monkeypatch.setattr(orchestrator.acceptance, "check", fake_check)
+    fake = FakeA2A()
+    assert orchestrator.run_project(pid, client=fake, poll_interval=0) == ProjectStatus.COMPLETED
+    assert len(seen) == 2  # acceptance ran again after the fixes
+    # the PUT failure belongs to the database task (the CRUD functions live in
+    # backend/database.py); the page failure belongs to the frontend task
+    assert repositories.get_task(ids["db"]).attempt == 2
+    assert repositories.get_task(ids["ui"]).attempt == 2
+    assert repositories.get_task(ids["api"]).attempt == 1
+    with results.SessionLocal() as session:
+        events = session.scalars(select(EventModel).where(
+            EventModel.project_id == pid, EventModel.type == "acceptance_retry")).all()
+    assert any("sent back" in e.message for e in events)
+
+
+def test_acceptance_failures_stay_recorded_when_attempts_are_spent(db, monkeypatch):
+    agent("a1"), agent("a2")
+    pid, ids = project(*APP)
+    repositories.set_task_status(ids["api"], TaskStatus.COMPLETED)
+    task = repositories.get_task(ids["api"])
+    for _ in range(MAX_TASK_ATTEMPTS):  # the attempts are spent
+        task = repositories.increment_attempt(task.id)
+    monkeypatch.setattr(orchestrator.acceptance, "check",
+                        lambda project_id, records: _report(
+                            fails=[("books", "update", "PUT /api/books/5 -> 500")]))
+    assert orchestrator.run_project(pid, client=FakeA2A(), poll_interval=0) == ProjectStatus.COMPLETED
+    assert repositories.get_task(ids["api"]).status == TaskStatus.COMPLETED
+
+
+def test_the_database_checker_accepts_plural_function_names():
+    """A live run sent a correct database file back three times: it wrote
+    list_members (the table is members) but the checker demanded list_member."""
+    from dap.master.core import taskcheck
+    source = ('def init_db():\n'
+              '    execute("CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY, name TEXT)")\n'
+              'def list_members(search=None):\n    return []\n'
+              'def get_members(member_id):\n    return {}\n'
+              'def add_members(name):\n    return {}\n'
+              'def update_members(member_id, name):\n    return {}\n'
+              'def delete_members(member_id):\n    return True\n')
+    assert taskcheck.check_task(TaskType.DATABASE,
+                                [GeneratedFile(path="backend/database.py", content=source)],
+                                ["members"]) == []

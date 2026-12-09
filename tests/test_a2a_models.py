@@ -16,22 +16,23 @@ from dap.shared.schemas import (
 )
 
 PAYLOAD = {
-    "task_id": "7f3d1c44-0000-4000-8000-000000000001",
-    "project_id": "0b5c2a9e-0000-4000-8000-000000000002",
+    "taskId": "7f3d1c44-0000-4000-8000-000000000001",
+    "projectId": "0b5c2a9e-0000-4000-8000-000000000002",
     "type": "database",
     "title": "Design database schema",
     "description": "Tables for books and members",
-    "requirement_text": "A library system where members borrow books.",
-    "target_files": ["backend/database.py"],
-    "dependency_files": [],
+    "requirementText": "A library system where members borrow books.",
+    "targetFiles": ["backend/database.py"],
+    "dependencyFiles": [],
+    "contextDigest": "",
 }
 
 OUTPUT = {
     "summary": "Created the tables",
     "files": [{"path": "backend/database.py", "content": "import sqlite3\n"}],
-    "prompt_tokens": 120,
-    "completion_tokens": 300,
-    "duration_ms": 4100,
+    "promptTokens": 120,
+    "completionTokens": 300,
+    "durationMs": 4100,
 }
 
 AGENT_CARD = {
@@ -54,7 +55,7 @@ SEND_REQUEST = {
     "message": {
         "messageId": "11111111-0000-4000-8000-000000000003",
         "role": "ROLE_USER",
-        "contextId": PAYLOAD["project_id"],
+        "contextId": PAYLOAD["projectId"],
         "parts": [
             {"text": "Design database schema"},
             {"data": PAYLOAD, "mediaType": "application/json"},
@@ -65,14 +66,14 @@ SEND_REQUEST = {
 
 SEND_RESPONSE = {"task": {
     "id": "22222222-0000-4000-8000-000000000004",
-    "contextId": PAYLOAD["project_id"],
+    "contextId": PAYLOAD["projectId"],
     "status": {"state": "TASK_STATE_WORKING", "timestamp": "2026-10-22T18:00:00Z"},
     "artifacts": [],
 }}
 
 TASK_COMPLETED = {
     "id": "22222222-0000-4000-8000-000000000004",
-    "contextId": PAYLOAD["project_id"],
+    "contextId": PAYLOAD["projectId"],
     "status": {"state": "TASK_STATE_COMPLETED", "timestamp": "2026-10-22T18:00:05Z"},
     "artifacts": [{
         "artifactId": "33333333-0000-4000-8000-000000000005",
@@ -126,7 +127,7 @@ def test_payload_and_output_travel_in_data_parts():
 
 def test_dap_payload_rejects_unknown_fields():
     with pytest.raises(ValidationError):
-        DapTaskPayload.model_validate({**PAYLOAD, "targetFiles": []})
+        DapTaskPayload.model_validate({**PAYLOAD, "bogusField": 1})
 
 
 def test_a2a_states_map_to_task_status():
@@ -144,3 +145,35 @@ def test_agent_register_accepts_an_a2a_url_and_defaults_to_null():
             "capabilities": {"coding": 1, "reasoning": 1, "context": 1}}
     assert AgentRegister.model_validate(base).a2a_url is None
     assert AgentRegister.model_validate({**base, "a2a_url": "http://100.64.0.7:9000"}).a2a_url
+
+
+def test_send_task_puts_a_camelcase_payload_on_the_wire(monkeypatch):
+    """Contract section 13: EVERY field that travels over A2A is camelCase -
+    including the DapTaskPayload inside the data part and the progress report."""
+    from dap.master import a2a_client
+
+    captured = {}
+
+    def fake_call(method, url, token, **kwargs):
+        captured.update(kwargs.get("json") or {})
+        return SEND_RESPONSE
+
+    monkeypatch.setattr(a2a_client, "_call", fake_call)
+    a2a_client.send_task("http://w:9000", DapTaskPayload.model_validate(PAYLOAD), "tok")
+    data = captured["message"]["parts"][1]["data"]
+    assert data["taskId"] and data["targetFiles"] == ["backend/database.py"]
+    assert "task_id" not in data and "target_files" not in data
+
+
+def test_the_progress_report_is_camelcase():
+    """The live-progress extension answers camelCase (taskId, generatedTokens);
+    the master's /live view stays snake_case, like every /api/v1 field."""
+    import json
+
+    from dap.worker import executor as executor_module
+
+    executor_module._live_start("t1", "backend")
+    executor_module._live_report(2, "backend")(30, "text")
+    wire = json.dumps(executor_module.live_progress("t1"))
+    assert "generatedTokens" in wire and "generated_tokens" not in wire
+    executor_module._live.clear()

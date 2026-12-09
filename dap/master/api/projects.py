@@ -236,7 +236,7 @@ def live_progress(project_id: str) -> list[dict]:
         # the worker's own task_id/state stay out: the UI matches on the master's id
         live.append({"task_id": task.id, "type": task.type.value, "agent": agent.agent_id,
                      "round": progress.get("round"),
-                     "generated_tokens": progress.get("generated_tokens"),
+                     "generated_tokens": progress.get("generatedTokens", progress.get("generated_tokens")),
                      "current_file": progress.get("current_file"), "tail": progress.get("tail")})
     return live
 

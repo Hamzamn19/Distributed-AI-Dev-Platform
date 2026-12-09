@@ -153,7 +153,7 @@ def _live_report(round_number: int, task_type: str):
         for match in marker.finditer(text):
             current = match.group(1)
         with _live_lock:
-            _live.update(round=round_number, type=task_type, generated_tokens=generated_tokens,
+            _live.update(round=round_number, type=task_type, generatedTokens=generated_tokens,
                          current_file=current, tail=text[-600:])
 
     return report
@@ -170,7 +170,7 @@ def live_progress(task_id: str) -> dict:
 def _live_start(task_id: str, task_type: str) -> None:
     with _live_lock:
         _live.clear()
-        _live.update(task_id=task_id, type=task_type, round=0, generated_tokens=0,
+        _live.update(task_id=task_id, type=task_type, round=0, generatedTokens=0,
                      current_file=None, tail="")
 
 
@@ -713,6 +713,8 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
         time.sleep(float(os.getenv("MOCK_DELAY_SEC", "0")))
         if cancel_requested():
             raise TaskCanceled("cancelled by the user")
+        if payload.type == TaskType.CODE_REVIEW:  # a review is text, not files
+            return DapTaskOutput(summary="OK: the mock output follows the sketch.", files=[])
         files = [GeneratedFile(path=path, content=MOCK_FILES.get(path, f"# {path}\n"))
                  for path in payload.target_files]
         return DapTaskOutput(summary=f"Mock output for: {payload.title}", files=files)
@@ -739,11 +741,17 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
                     answer.completion_tokens, answer.duration_ms / 1000)
         output = None
         try:
-            output = _read_answer(answer.text, payload)
-            check_output(payload, output)
-            if cancel_requested():
-                raise TaskCanceled("cancelled by the user")
-            problem = verify(payload, output) or ""
+            if payload.type == TaskType.CODE_REVIEW:
+                # A review answers text (OK: / PROBLEMS: lines), no FILE blocks and
+                # no checks: there is nothing to verify and nothing to write.
+                output = DapTaskOutput(summary=answer.text.strip(), files=[])
+                problem = ""
+            else:
+                output = _read_answer(answer.text, payload)
+                check_output(payload, output)
+                if cancel_requested():
+                    raise TaskCanceled("cancelled by the user")
+                problem = verify(payload, output) or ""
         except (ValueError, json.JSONDecodeError) as exc:
             problem = str(exc)
         last_round = round_number == FIX_ROUNDS
@@ -847,7 +855,7 @@ class Executor:
             if output is not None:
                 task.artifacts = [Artifact(
                     artifact_id=str(uuid.uuid4()), name="result",
-                    parts=[Part(data=output.model_dump(mode="json"),
+                    parts=[Part(data=output.to_wire(),
                                 media_type="application/json")],
                 )]
 
@@ -982,21 +990,29 @@ def stats() -> dict:
 
 app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "frontend", html=True))
 ''',
+    # The ids follow the sketch of the contract (section 12.3): stat-/section-/search-/
+    # form-/list-<things>. The master's sketch check (taskcheck._frontend) looks for
+    # exactly them; other names mean the frontend task is sent back for nothing.
     "frontend/index.html": '''<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Generated app</title></head>
 <body>
   <h1>Items</h1>
-  <form id="add"><input id="name" placeholder="Name" required> <button>Add</button></form>
-  <ul id="items"></ul>
+  <div class="stats"><span id="stat-items">0</span></div>
+  <section id="section-items" class="panel">
+    <input id="search-items" type="search" placeholder="Search...">
+    <form id="form-items"><input id="name" name="name" placeholder="Name" required> <button>Add</button></form>
+    <div id="list-items"></div>
+  </section>
   <script>
     // Mock output: lists the items and adds new ones through the /api routes.
     async function load() {
       const items = await (await fetch("/api/items")).json();
-      document.getElementById("items").innerHTML = items.map((i) => `<li>${i.name}</li>`).join("");
+      document.getElementById("list-items").innerHTML = items.map((i) => `<li>${i.name}</li>`).join("");
+      document.getElementById("stat-items").textContent = String(items.length);
     }
 
-    document.getElementById("add").addEventListener("submit", async (event) => {
+    document.getElementById("form-items").addEventListener("submit", async (event) => {
       event.preventDefault();
       const name = document.getElementById("name");
       await fetch("/api/items", {

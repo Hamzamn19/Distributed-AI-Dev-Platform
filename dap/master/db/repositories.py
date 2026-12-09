@@ -235,6 +235,23 @@ def remote_task_id(task_id: str) -> str | None:
         return record.remote_task_id if record is not None else None
 
 
+def get_agent_token(agent_id: str) -> str | None:
+    """The token the master issued for this agent, or None (shared token then)."""
+    with SessionLocal() as session:
+        record = session.get(AgentModel, agent_id)
+        return record.issued_token if record is not None else None
+
+
+def set_agent_token(agent_id: str, token: str) -> bool:
+    """Store the agent's own token; False when the agent does not exist."""
+    with SessionLocal.begin() as session:
+        record = session.get(AgentModel, agent_id)
+        if record is None:
+            return False
+        record.issued_token = token
+        return True
+
+
 def assign_task(task_id: str, agent_id: str, reason: str) -> Task:
     with SessionLocal.begin() as session:
         record = session.get(TaskModel, task_id)

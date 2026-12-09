@@ -10,8 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from dap.master.a2a_client import A2AError
-from dap.master.core import acceptance, integrator, orchestrator
+from dap.master.core import acceptance, integrator, orchestrator, taskcheck
 from dap.master.core import followup as followup_module
 from dap.master.db import database, repositories, results
 from dap.master.main import app
@@ -35,7 +34,9 @@ from dap.worker import prompts
 REAL_CHECK = acceptance.check
 STARTED = {"started": True, "error": None, "summary": "1 of 1 checks passed", "passed": 1,
            "failed": 0, "rules": 0, "checks": []}
-APP_FILES = ["backend/database.py", "backend/main.py", "frontend/index.html", "tests/test_app.py"]
+APP_FILES = ["backend/database.py", "backend/main.py", "frontend/index.html"]
+# tests/test_app.py is the template's fixed suite (never written by an agent), so it
+# is neither a revision target nor a dependency file of the revision task.
 CHANGE = "Add a due date to every task and sort the list by it."
 
 
@@ -55,6 +56,8 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(integrator, "WORKSPACE_ROOT", tmp_path / "workspace")
     monkeypatch.setattr(integrator, "TEMPLATE_DIR", tmp_path / "no-template")
     monkeypatch.setattr(acceptance, "check", lambda pid, records=(): dict(STARTED))
+    # these fake workers answer plain text: the per-task check is tested in test_orchestrator.py
+    monkeypatch.setattr(taskcheck, "check_task", lambda *args, **kwargs: [])
     yield
     engine.dispose()
 
@@ -91,7 +94,7 @@ class FakeA2A:
 
     def send_task(self, url, payload, token):
         remote_id = f"remote-{len(self.sent)}"
-        self.sent.append((url, payload))
+        self.sent.append((url, payload, token))
         return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.SUBMITTED))
 
     def get_task(self, url, remote_id, token):
@@ -101,7 +104,7 @@ class FakeA2A:
             for p in payload.target_files], prompt_tokens=5, completion_tokens=7, duration_ms=9)
         return A2ATask(id=remote_id, status=TaskStatusA2A(state=A2ATaskState.COMPLETED),
                        artifacts=[Artifact(artifact_id="a", name="result",
-                                           parts=[Part(data=output.model_dump(mode="json"))])])
+                                           parts=[Part(data=output.to_wire())])])
 
 
 def fake_worker(monkeypatch, fake):
@@ -135,20 +138,21 @@ def test_a_followup_creates_a_revision_task_over_every_finished_task(db, monkeyp
     answer = client.post(f"/api/v1/projects/{pid}/followup",
                          json={"instruction": CHANGE})
     assert answer.status_code == 202
-    tasks = repositories.list_tasks(pid)
+    tasks = [t for t in repositories.list_tasks(pid) if t.type != TaskType.CODE_REVIEW]
     assert [t.type.value for t in tasks] == ["database", "backend", "frontend", "testing",
                                              "revision"]
     revision = tasks[-1]
     assert revision.title == "Follow-up: Add a due date to every task and sort the list by it."
     assert CHANGE in revision.description
-    assert revision.depends_on == [t.id for t in tasks[:4]]
+    assert revision.depends_on == [t.id for t in tasks[:-1]]  # every finished task, no reviews
     assert revision.status == TaskStatus.PENDING
 
     # The run the endpoint started applies the change and completes the project again.
     _wait(pid, fake)
     assert repositories.get_project(pid).status == ProjectStatus.COMPLETED
-    assert [p.type.value for _, p in fake.sent] == ["revision"]
-    assert [t.status for t in repositories.list_tasks(pid)] == [TaskStatus.COMPLETED] * 5
+    assert [p.type.value for _, p, _ in fake.sent if p.type != TaskType.CODE_REVIEW] == ["revision"]
+    live = [t for t in repositories.list_tasks(pid) if t.type != TaskType.CODE_REVIEW]
+    assert [t.status for t in live] == [TaskStatus.COMPLETED] * 5
     assert f"revision: Follow-up: {CHANGE} (by a1)" in git_log(pid)
     events = [e for e in _events(pid) if e[0] == "followup"]
     assert events and events[0][1] == CHANGE
@@ -174,7 +178,7 @@ def test_a_followup_is_refused_without_a_completed_application(db, monkeypatch):
     finish_project(pid)
     monkeypatch.setattr(orchestrator, "is_running", lambda _pid: True)  # a run is going
     assert client.post(f"/api/v1/projects/{pid}/followup", json=body).status_code == 409
-    assert len(repositories.list_tasks(pid)) == 4  # nothing was created
+    assert len(repositories.list_tasks(pid)) == 7  # nothing was created (4 tasks + 3 reviews)
 
     monkeypatch.setattr(orchestrator, "is_running", lambda _pid: False)
     assert client.post(f"/api/v1/projects/{pid}/followup",
@@ -191,15 +195,14 @@ def test_the_revision_run_sends_the_current_files(db, monkeypatch):
         .status_code == 202
     _wait(pid, fake)
 
-    (_url, payload), = fake.sent
+    (_url, payload, _tok), = fake.sent
     assert payload.type == TaskType.REVISION
-    assert payload.target_files == APP_FILES  # every application file may change
+    assert payload.target_files == APP_FILES  # every agent-written file may change
     # The worker gets the current files of all finished tasks, newest version last.
     by_path = {f.path: f.content for f in payload.dependency_files}
     assert sorted(by_path) == APP_FILES
     assert by_path["backend/database.py"] == "database by http://a1:9000\n"
     assert by_path["frontend/index.html"].startswith("frontend by http://a")
-    assert by_path["tests/test_app.py"].startswith("testing by http://a")
 
 
 def _wait(pid, fake=None):
@@ -227,12 +230,13 @@ def test_a_failed_revision_can_be_run_again(db):
 
     again = FakeA2A()
     assert orchestrator.run_project(pid, client=again, poll_interval=0) == ProjectStatus.COMPLETED
-    assert [p.type.value for _, p in again.sent] == ["revision"]
+    assert [p.type.value for _, p, _ in again.sent] == ["revision"]
     tries = repositories.list_tasks(pid)[-1]
     # Sprint 4: the broken run already retried the revision within the run (3 attempts),
     # so "Run again" makes attempt 4.
     assert tries.attempt == 4
-    assert [t.status for t in repositories.list_tasks(pid)] == [TaskStatus.COMPLETED] * 5
+    assert [t.status for t in repositories.list_tasks(pid) if t.type != TaskType.CODE_REVIEW] \
+        == [TaskStatus.COMPLETED] * 5
 
 
 # ------------------------------------------------------------------- the worker side

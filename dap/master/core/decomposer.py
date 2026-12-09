@@ -150,7 +150,10 @@ def _to_task_creates(data: object, style: str = "modern") -> list[TaskCreate]:
         raise ValueError(f"more than one task of type {', '.join(doubled)}; expected one of each")
 
     # The same record list in every description, so no task builds only some records.
-    records = [str(r).strip() for r in data.get("records") or [] if str(r).strip()][:12]
+    raw_records = data.get("records")
+    if not isinstance(raw_records, list):  # a string would otherwise be split into letters
+        raw_records = []
+    records = [str(r).strip() for r in raw_records if str(r).strip()][:12]
     covers = f"\nRecords: {', '.join(records)}. This task covers all of them." if records else ""
 
     # The chosen visual style rides on the frontend task's description (style.css themes).

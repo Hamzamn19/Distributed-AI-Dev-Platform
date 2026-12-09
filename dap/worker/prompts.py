@@ -17,10 +17,11 @@ from the requirement and the task description, never from here.
 """
 
 import json
+import re
 from pathlib import Path
 
 from dap.shared.enums import TaskType
-from dap.shared.schemas import DapTaskPayload
+from dap.shared.schemas import DIGEST_FULL_PREFIX, DapTaskPayload
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "templates" / "webapp"
 
@@ -61,7 +62,16 @@ GUIDE: dict[TaskType, str] = {
         "create, get, update and delete of every record itself, so test what only the "
         "requirement says: one short create-and-list test per record type, then one test "
         "per business rule (a broken rule answers 400) and per action of the requirement. "
-        "Use only the routes and fields that backend/main.py really has."
+        "Use only the routes and fields that backend/main.py really has. Keep the file "
+        "compact: one shared client fixture, one test function per rule, no docstring "
+        "essays and no repeated setups - short tests fail louder than long ones."
+    ),
+    TaskType.CODE_REVIEW: (
+        "Read the files the other agent wrote for its task and review them against the "
+        "requirement and the contract: routes, field names, SQL, and security (SQL "
+        "injection, auth). Answer with one line 'OK: <one sentence>' when nothing is "
+        "wrong; otherwise start with 'PROBLEMS:' and list one '- ...' per problem. "
+        "Do not write files."
     ),
     TaskType.REVISION: (
         "The application is already built and works. A follow-up request from the user "
@@ -90,6 +100,18 @@ def template_text(path: str) -> str:
     """The template of one target file, or an empty string when there is none."""
     file = TEMPLATE_DIR / path
     return file.read_text(encoding="utf-8") if file.is_file() else ""
+
+
+def _full_paths(digest: str) -> set[str]:
+    """The paths the digest names as still attached in full (its last marker line).
+
+    An unreadable digest returns nothing, and the caller then attaches every file:
+    a parsing problem may make the prompt bigger, it may never make it smaller."""
+    tail = digest.rsplit("\n", 1)[-1]
+    prefix = DIGEST_FULL_PREFIX
+    if not tail.startswith(prefix):
+        return set()
+    return {p.strip() for p in tail[len(prefix):].split(",") if p.strip()}
 
 
 def build_messages(payload: DapTaskPayload) -> list[dict]:
@@ -134,11 +156,19 @@ def build_messages(payload: DapTaskPayload) -> list[dict]:
         f"Requirement of the application:\n{payload.requirement_text.strip()}",
         f"Your task: {payload.title}\n{payload.description}",
     ]
+    # The context digest replaces the transitive dependency files in the prompt: the
+    # master names in its last line (FULL_LINE marker) which files still travel in
+    # full. Without a digest every file is attached as before (safe fallback).
+    full_paths = _full_paths(payload.context_digest)
+    if payload.context_digest:
+        parts.append(payload.context_digest)
     for path in payload.target_files:
         template = "" if revision else template_text(path)
         if template:
             parts.append(f"Template of {path} (fill it in):\n{template}")
     for file in payload.dependency_files:
+        if payload.context_digest and file.path not in full_paths:
+            continue  # summarized in the digest instead of dumped whole
         parts.append(f"Already written by another agent, {file.path}:\n{file.content}")
     parts.append(f"Allowed paths: {json.dumps(payload.target_files)}")
     return [
