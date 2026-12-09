@@ -256,6 +256,15 @@ The highest `S` wins. On a tie, the agent with `u = 1` wins, then the smaller
 `agent_id`. With no candidate the task stays `pending`. `assignment_reason`
 states `S` and its parts, so the interface can show why this agent was chosen.
 
+Key cards (from 9 December 2026): the cards every later card builds on - the
+`database` cards and the page layout card (`stage` `page`) - may go only to the
+agents with the highest capability part of `S` (`w_c * C + w_r * R + w_x * X`,
+without `u` and `q`); among those `S` decides as above. With equal models
+nothing changes. A retry of a failed task within a run (Sprint 4) goes to the
+strongest model among the other online agents, whatever its queue.
+`assignment_reason` then ends with "key card: strongest model" or "retry:
+strongest model left".
+
 Database tables:
 
 | Table | Sprint | Columns |

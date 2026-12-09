@@ -264,7 +264,7 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
              "dashboard with the most important count first, one panel per record with its "
              "table and search box, and the forms. This is the first of two steps on the "
              "same file." + fe_note + stats_page + computed,
-             ["be_routes"], ["frontend/index.html"], []),
+             ["be_routes"], ["frontend/index.html"], [], stage="page"),
         card("fe_actions", TaskType.FRONTEND,
              "Frontend: forms, actions and error handling",
              "Extend frontend/index.html: wire every form, Edit/Delete button, search box and "

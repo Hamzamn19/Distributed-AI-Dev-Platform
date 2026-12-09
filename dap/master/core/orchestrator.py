@@ -645,7 +645,9 @@ def _retry_on_other_agent(run: _Run, task: Task, agent_id: str | None,
     repositories.mark_stale_agents_offline(get_settings().heartbeat_timeout_sec)
     candidates = [a for a in repositories.list_agents()
                   if _usable(a) and a.agent_id != agent_id]
-    choice = selector.select_agent(task, candidates)
+    # The strongest model left, whatever its queue: a card a small model could not
+    # finish should not go to another small one (okan_fix, 9 December).
+    choice = selector.strongest_other(task, candidates)
     if choice is None:
         return False
     new_agent, reason = choice

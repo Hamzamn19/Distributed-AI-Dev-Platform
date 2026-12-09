@@ -197,6 +197,29 @@ measured reasoning results above are kept where they separate the models.
 With all six online, `/assign` gives database and frontend to agent-hamza, backend
 to agent-eray (role bonus) and testing to agent-abdurrahman (role bonus).
 
+### Mixed 27B and 9B models (9 December 2026)
+
+Since the team moved to newer models, some PCs run a 27B model and others a 9B
+one. The master only knows the difference through the three `AGENT_CAP_*`
+values in each worker's `.env`, so they must follow the model, not the person:
+
+| Model size | coding | reasoning | context | Why |
+| --- | --- | --- | --- | --- |
+| about 27B | 90 | 90 | 85 | largest model: fewest mistakes on the long files |
+| about 9B | 65 | 60 | 60 | about a third of the size; good for the short cards |
+
+A 25-point gap is more than the role bonus (10) and one queued task (15), so:
+
+- the key cards (both database cards and the page layout, contract section 8)
+  go to the 27B model even when it has a queue;
+- the other cards spread over the 9B models as before (role bonus and queue);
+- a card that fails on a 9B model is retried on the strongest model left, the
+  27B one (contract section 8, "Key cards").
+
+With every PC on the same scores nothing changes: the selection stays the
+section 8 formula. When a PC changes its model, set its three values again here
+and in its `.env`.
+
 ### Extra run: gemma4-26b-a4b (Hamza-PC, 24 October)
 
 Measured outside the six-row set: the model is `gemma-4-26B-A4B-it` (MoE, 4B
