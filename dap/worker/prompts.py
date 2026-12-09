@@ -122,12 +122,16 @@ def template_text(path: str) -> str:
 
 def build_messages(payload: DapTaskPayload, testing_group: str = "",
                    current_tests: str = "", schema_group: str = "",
-                   current_schema: str = "") -> list[dict]:
+                   current_schema: str = "", interface: str = "") -> list[dict]:
     """The messages of one task; a testing task is asked for one group at a time.
 
     testing_group names the group to add, and current_tests is the file written by
     the earlier groups: the answer is the whole file, old tests kept, new ones added.
     schema_group and current_schema do the same for one table of backend/database.py.
+    interface is the sheet of the layers below (executor.interface_for): the tables
+    and functions of database.py, or the routes of main.py with their real answers.
+    With the API sheet the page does not get the backend files: the sheet says all
+    the page needs, in a fraction of the prompt.
     """
     allowed = ", ".join(payload.target_files)
     # A revision task starts from the files the agents already wrote, not from the
@@ -188,9 +192,14 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
                     or (schema_group and current_schema) else template_text(path))
         if template:
             parts.append(f"Template of {path} (fill it in):\n{template}")
+    summarized = bool(interface) and payload.type == TaskType.FRONTEND
     for file in payload.dependency_files:
+        if summarized and file.path.startswith("backend/"):
+            continue  # the API sheet below says what the page needs of the backend
         parts.append(f"Already written by another agent, {file.path}:\n{file.content}")
-    if payload.repo_map:
+    if interface:
+        parts.append(interface)
+    if payload.repo_map and not summarized:
         parts.append(f"Map of the project so far (the names you may call):\n{payload.repo_map}")
     if payload.previous_errors:
         parts.append("Earlier attempts of this task failed with (do not repeat them):\n"

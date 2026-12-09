@@ -11,10 +11,18 @@ Python file really loads (verify(): the template, the dependency files and the
 new files are written to a temporary folder and each new .py file is run once).
 verify() then checks what the next agents rely on: init_db() runs twice and
 every table has its list_/get_/add_/update_/delete_ functions; main.py calls only
-defined database functions, has routes for every table and its GET routes answer;
-the page calls only existing
-routes and element ids; the generated tests run (some failing tests are accepted
-after the last correction, with the count in the summary).
+defined database functions with fitting parameters, has routes for every table
+and its GET routes answer; the page calls only existing
+routes and element ids, with the methods, form fields, columns and stats keys
+the running API really has (check_page_against_api); the generated tests run
+(a test group keeps at most MAX_NEW_TESTS new tests and drops the ones that still
+fail after its correction, with the count in the summary).
+
+The sheet of the layers below (interface_for, okan_fix 9 December): before the
+first answer, the backend cards get the tables and functions of database.py and
+the page and tests get the routes of main.py with their bodies, status codes and
+real answers, read from the running code. The page then gets no backend files:
+the short sheet replaces them in the prompt.
 
 Self-correction: when a check fails, the model gets the problem (for example
 "NameError: name 'database' is not defined") and answers again, at most
@@ -675,6 +683,190 @@ for base in [p for p in paths if p.count("/") == 2]:
                  "database.list_<things>(search).")
 '''
 
+# The interface of the finished layers, read from the running code: the tables and
+# functions of database.py and the routes of main.py with their bodies and answers.
+# A small model reads a short, exact sheet better than whole files (trials of 9
+# December: the page read fields the API never answered, forms missed required fields).
+_SHEET = '''
+import inspect, json, sqlite3, sys
+sys.path.insert(0, ".")
+sheet = {"tables": {}, "functions": [], "routes": []}
+
+def shape(value):
+    if isinstance(value, list):
+        first = next((item for item in value if isinstance(item, dict)), None)
+        return {"list": True, "keys": list(first) if first else []}
+    if isinstance(value, dict):
+        return {"list": False, "keys": list(value)}
+    return None
+
+try:
+    from backend import database, db
+    database.init_db()
+    with sqlite3.connect(db.DB_PATH) as connection:
+        for (table,) in connection.execute("SELECT name FROM sqlite_master WHERE type = "
+                                           "'table' AND name NOT LIKE 'sqlite_%'"):
+            sheet["tables"][table] = [
+                [c[1], c[2], bool(c[3]), bool(c[5])]
+                for c in connection.execute(f"PRAGMA table_info({table})")]
+    for name, function in list(vars(database).items()):
+        if (name.startswith("_") or name == "init_db" or not inspect.isfunction(function)
+                or function.__module__ != database.__name__):
+            continue
+        signature = inspect.signature(function)
+        required = [p for p in signature.parameters.values()
+                    if p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+        entry = {"name": name, "signature": str(signature), "answer": None}
+        try:  # a copy of the database: calling a function changes nothing that stays
+            if name.startswith(("add_", "update_", "delete_")):
+                pass
+            elif not required:
+                entry["answer"] = shape(function())
+            elif len(required) == 1 and name.startswith("get_"):
+                entry["answer"] = shape(function(1))  # the first sample record
+        except Exception:
+            pass
+        sheet["functions"].append(entry)
+except Exception as exc:
+    sheet["database_error"] = f"{type(exc).__name__}: {exc}"
+
+def kind(prop):
+    if "enum" in prop:
+        return "one of " + "/".join(map(str, prop["enum"]))
+    types = [p.get("type") for p in prop.get("anyOf", [prop]) if p.get("type") not in (None, "null")]
+    return types[0] if types else "value"
+
+try:
+    from fastapi.testclient import TestClient
+    from backend.main import app
+    spec = app.openapi()
+    schemas = spec.get("components", {}).get("schemas", {})
+    client = TestClient(app)
+    for path, operations in spec.get("paths", {}).items():
+        if not path.startswith("/api"):
+            continue
+        for method, operation in operations.items():
+            route = {"method": method.upper(), "path": path, "body": [], "query": [],
+                     "status": next((code for code in operation.get("responses", {})
+                                     if code.startswith("2")), "200"), "answer": None}
+            route["query"] = [p["name"] for p in operation.get("parameters", [])
+                              if p.get("in") == "query"]
+            content = operation.get("requestBody", {}).get("content", {})
+            schema = content.get("application/json", {}).get("schema", {})
+            if "$ref" in schema:
+                schema = schemas.get(schema["$ref"].split("/")[-1], {})
+            required = set(schema.get("required", []))
+            route["body"] = [[field, field in required, kind(prop)]
+                             for field, prop in schema.get("properties", {}).items()]
+            if route["method"] == "GET" and path.count("{") <= 1:
+                try:
+                    import re
+                    response = client.get(re.sub(r"\\{[^}]*\\}", "1", path))
+                    if response.status_code == 200:
+                        route["answer"] = shape(response.json())
+                except Exception:
+                    pass
+            sheet["routes"].append(route)
+except Exception as exc:
+    sheet["api_error"] = f"{type(exc).__name__}: {exc}"
+print("SHEET:" + json.dumps(sheet))
+'''
+
+
+def _fill(root: Path, files: list[GeneratedFile]) -> None:
+    """The template, then the given files on top of it, in one folder."""
+    if prompts.TEMPLATE_DIR.is_dir():
+        shutil.copytree(prompts.TEMPLATE_DIR, root, dirs_exist_ok=True)
+    for file in files:
+        target = root / file.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(file.content, encoding="utf-8")
+
+
+def read_sheet(root: Path) -> dict:
+    """The interface of the application in root (_SHEET); empty when it cannot run."""
+    try:
+        result = subprocess.run([sys.executable, "-c", _SHEET], cwd=root, capture_output=True,
+                                text=True, timeout=VERIFY_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return {}
+    line = next((line for line in reversed(result.stdout.splitlines())
+                 if line.startswith("SHEET:")), "")
+    try:
+        return json.loads(line[len("SHEET:"):]) if line else {}
+    except ValueError:
+        return {}
+
+
+def _answer_text(answer: dict | None) -> str:
+    if not answer:
+        return ""
+    if not answer["keys"]:
+        return "a list (empty in the sample data)" if answer["list"] else "{}"
+    keys = "{" + ", ".join(answer["keys"]) + "}"
+    return f"list of {keys}" if answer["list"] else keys
+
+
+def database_sheet(sheet: dict) -> str:
+    """The tables and functions of database.py, for the backend cards."""
+    if not sheet.get("functions"):
+        return ""
+    lines = ["Tables of backend/database.py (the columns of every record):"]
+    for table, columns in sheet["tables"].items():
+        parts = []
+        for name, kind, notnull, key in columns:
+            parts.append(f"{name} {kind}" + (" key" if key else "")
+                         + (" required" if notnull and not key else ""))
+        lines.append(f"  {table}: " + ", ".join(parts))
+    lines.append("Functions of backend/database.py (call exactly these, with these "
+                 "parameters; the answers are real answers of the sample data):")
+    for function in sheet["functions"]:
+        answer = _answer_text(function["answer"])
+        lines.append(f"  database.{function['name']}{function['signature']}"
+                     + (f"  answers {answer}" if answer else ""))
+    return "\n".join(lines)
+
+
+def api_sheet(sheet: dict) -> str:
+    """The routes of main.py with bodies, status codes and answers, for page and tests."""
+    if not sheet.get("routes"):
+        return ""
+    lines = ["The API of backend/main.py, read from the running application (use exactly "
+             "these methods, paths, body fields and answer fields):"]
+    for route in sheet["routes"]:
+        query = "?" + "&".join(f"{name}=" for name in route["query"]) if route["query"] else ""
+        text = f"  {route['method']} {route['path']}{query}"
+        if route["body"]:
+            text += "  body {" + ", ".join(
+                f"{name}: {kind}" + (" (required)" if required else "")
+                for name, required, kind in route["body"]) + "}"
+        text += f"  -> {route['status']}"
+        answer = _answer_text(route["answer"])
+        if answer:
+            text += f" {answer}"
+        lines.append(text)
+    return "\n".join(lines)
+
+
+def interface_for(payload: DapTaskPayload) -> str:
+    """The sheet of the layers this task builds on, or "" when it has none.
+
+    A backend card gets the database sheet; a frontend or testing card the API sheet.
+    A card that writes the file itself (a revision) gets none: it has the files.
+    """
+    deps = {file.path for file in payload.dependency_files}
+    targets = set(payload.target_files)
+    wants_api = "backend/main.py" in deps and "backend/main.py" not in targets
+    wants_database = ("backend/database.py" in deps and "backend/database.py" not in targets
+                      and "backend/main.py" in targets)
+    if not (wants_api or wants_database):
+        return ""
+    with tempfile.TemporaryDirectory(prefix="dap-sheet-") as folder:
+        root = Path(folder)
+        _fill(root, payload.dependency_files)
+        sheet = read_sheet(root)
+    return api_sheet(sheet) if wants_api else database_sheet(sheet)
+
 
 def _run(root: Path, args: list[str], what: str, timeout: int = VERIFY_TIMEOUT_SEC,
          own: set[str] = frozenset()) -> str | None:
@@ -753,6 +945,57 @@ def check_database_calls(main_source: str, database_source: str) -> str | None:
             + ", which backend/database.py does not define. Use only: " + ", ".join(functions))
 
 
+def _call_mistake(call: ast.Call, function: ast.FunctionDef) -> str | None:
+    """Why this call does not fit the function's parameters, or None when it fits."""
+    if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+            keyword.arg is None for keyword in call.keywords):
+        return None  # *args or **values: the names are known only at run time
+    spec = function.args
+    positional = [a.arg for a in [*spec.posonlyargs, *spec.args]]
+    with_default = set(positional[len(positional) - len(spec.defaults):]) if spec.defaults else set()
+    keyword_only = {a.arg: d is not None for a, d in zip(spec.kwonlyargs, spec.kw_defaults)}
+    if len(call.args) > len(positional) and spec.vararg is None:
+        return f"it gives {len(call.args)} values, the function takes {len(positional)}"
+    given = set(positional[:len(call.args)])
+    for keyword in call.keywords:
+        if keyword.arg not in positional and keyword.arg not in keyword_only:
+            if spec.kwarg is None:
+                return f"{keyword.arg}= is not a parameter of it"
+        given.add(keyword.arg)
+    missing = [name for name in positional if name not in given and name not in with_default]
+    missing += [name for name, default in keyword_only.items() if not default and name not in given]
+    if missing:
+        return "it leaves out " + ", ".join(missing)
+    return None
+
+
+def check_database_arguments(main_source: str, database_source: str) -> str | None:
+    """Every database.<function>(...) call of main.py fits that function's parameters.
+
+    A route that calls add_book(title, author) while the function needs isbn too
+    loads fine and fails only when someone saves (the acceptance check, or the user).
+    """
+    functions = {node.name: node for node in ast.parse(database_source).body
+                 if isinstance(node, ast.FunctionDef)}
+    problems = []
+    for node in ast.walk(ast.parse(main_source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "database"
+                and node.func.attr in functions):
+            continue
+        function = functions[node.func.attr]
+        mistake = _call_mistake(node, function)
+        if mistake:
+            problems.append(f"line {node.lineno}: {ast.unparse(node)[:120]}: {mistake}; "
+                            f"backend/database.py defines def {function.name}"
+                            f"({ast.unparse(function.args)})")
+    if not problems:
+        return None
+    return ("backend/main.py calls functions of backend/database.py with the wrong "
+            "parameters (backend/database.py stays as it is: change the calls):\n"
+            + "\n".join(problems[:5]))
+
+
 _ROUTE = re.compile(r"@app\.(?:get|post|put|patch|delete)\(\s*[\"']([^\"']+)[\"']")
 _LIST_FUNCTION = re.compile(r"^def list_(\w+)\(", re.MULTILINE)
 
@@ -820,9 +1063,19 @@ class _Page(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.ids: set[str] = set()
         self.scripts: list[str] = []
+        self.forms: dict[str, list[str]] = {}  # form id -> the names of its fields
         self._in_script = False
+        self._form: str | None = None
         self.feed(page)
         self.close()
+
+    def _field(self, tag, values):
+        if tag == "form":
+            self._form = values.get("id") or None
+            if self._form:
+                self.forms.setdefault(self._form, [])
+        elif tag in ("input", "select", "textarea") and self._form and values.get("name"):
+            self.forms[self._form].append(values["name"])
 
     def handle_comment(self, data):
         # A script inside a comment still names its lookups (the checker reports
@@ -834,16 +1087,20 @@ class _Page(HTMLParser):
         values = dict(attrs)
         if values.get("id"):
             self.ids.add(values["id"])
+        self._field(tag, values)
         self._in_script = tag == "script" and "src" not in values
 
     def handle_startendtag(self, tag, attrs):
         values = dict(attrs)
         if values.get("id"):
             self.ids.add(values["id"])
+        self._field(tag, values)
 
     def handle_endtag(self, tag):
         if tag == "script":
             self._in_script = False
+        elif tag == "form":
+            self._form = None
 
     def handle_data(self, data):
         if self._in_script:
@@ -959,6 +1216,129 @@ def element_for(element_id: str) -> str:
     return f'<div id="{element_id}"></div>'
 
 
+_API_CALL = re.compile(r"\b(?:api|fetch)\(\s*([\"'`])(/api/[^\"'`]*)\1")
+_METHOD = re.compile(r"\bmethod\s*:\s*[\"'`](\w+)[\"'`]")
+_NEXT_CALL = re.compile(r";|\b(?:api|fetch)\(")
+# A renderTable column without a format function shows row[key] as it is.
+_PLAIN_COLUMN = re.compile(r"\{\s*key\s*:\s*[\"'](\w+)[\"']\s*,\s*label\s*:\s*([\"'`])[^\"'`]*\2\s*\}")
+_STAT_LOOP = re.compile(r"[\"'`]stat-(?:[\"'`]\s*\+|\$\{)")
+
+
+def _names_of(word: str) -> set[str]:
+    """The plural spellings a form id may stand for: book -> books, category -> categories."""
+    word = word.replace("-", "_")
+    return {word, word + "s", word + "es", word[:-1] + "ies" if word.endswith("y") else word}
+
+
+# '/api/items/' + row.id + '/done': the rest of a path built by concatenation.
+_CONCAT_VALUE = re.compile(r"\s*\+\s*[\w$.\[\]]+(?:\([^()]*\))?")
+_CONCAT_TEXT = re.compile(r"\s*\+\s*([\"'`])([^\"'`]*)\1")
+
+
+def _call_path(code: str, match: re.Match) -> tuple[str, int]:
+    """The path of one api()/fetch() call, values as ${next}, and where it ends."""
+    path, end = match.group(2), match.end()
+    while True:
+        text = _CONCAT_TEXT.match(code, end)
+        value = None if text else _CONCAT_VALUE.match(code, end)
+        if text:
+            path, end = path + text.group(2), text.end()
+        elif value:
+            path, end = path + "${next}", value.end()
+        else:
+            return path, end
+
+
+def _wrong_methods(code: str, routes: list[dict]) -> list[str]:
+    """Calls whose path the API has, but not with that method (GET where it has POST)."""
+    wrong = []
+    for match in _API_CALL.finditer(code):
+        full, end = _call_path(code, match)
+        path = full.split("?")[0]
+        window = code[end:end + 300]
+        stop = _NEXT_CALL.search(window)
+        window = window[:stop.start()] if stop else window
+        found = _METHOD.search(window)
+        if not found and re.search(r"\bmethod\b", window):
+            continue  # a method chosen at run time (id ? "PUT" : "POST"): not readable here
+        method = found.group(1).upper() if found else "GET"
+        base = path.rstrip("/")
+        candidates = [base, base + "/${next}"] if path.endswith("/") else [base]
+        same = [route for route in routes if any(
+            _path_matches(candidate, route["path"].rstrip("/")) for candidate in candidates)]
+        if same and not any(route["method"] == method for route in same):
+            has = ", ".join(sorted({route["method"] + " " + route["path"] for route in same}))
+            shown = path.replace("${next}", "<value>")
+            wrong.append(f"{method} {shown} (the API has {has}; give the call "
+                         f'{{ method: "{same[0]["method"]}" }})' if len(same) == 1 else
+                         f"{method} {shown} (the API has {has})")
+    return sorted(set(wrong))
+
+
+def check_page_against_api(page: str, sheet: dict) -> str | None:
+    """The page uses the API as it really is: methods, form fields, columns, stats keys.
+
+    sheet comes from read_sheet() on the application with this page. Only clear cases
+    are reported; a check whose answer the sheet does not have is skipped.
+    """
+    routes = sheet.get("routes") or []
+    if not routes:
+        return None
+    parsed = _Page(page)
+    code = _JS_COMMENTS.sub("", "\n".join(parsed.scripts))
+    problems = []
+    wrong = _wrong_methods(code, routes)
+    if wrong:
+        problems.append("frontend/index.html calls routes with a method the API does not "
+                        "have: " + "; ".join(wrong) + ". Use the method of the API.")
+    for form_id, names in parsed.forms.items():
+        if not form_id.startswith("form-"):
+            continue
+        paths = {f"/api/{name}" for name in _names_of(form_id[len("form-"):])}
+        create = next((route for route in routes if route["method"] == "POST"
+                       and route["path"].rstrip("/") in paths and route["body"]), None)
+        if create is None:
+            continue
+        updates = [route for route in routes if route["method"] in ("PUT", "PATCH")
+                   and route["path"].rsplit("/", 1)[0] == create["path"].rstrip("/")]
+        taken = {field[0] for route in [create, *updates] for field in route["body"]} | {"id"}
+        unknown = [name for name in dict.fromkeys(names) if name not in taken]
+        missing = [field[0] for field in create["body"] if field[1] and field[0] not in names]
+        fields = ", ".join(field[0] for field in create["body"])
+        if unknown:
+            problems.append(f'the form {form_id} has fields the API does not take: '
+                            f'{", ".join(unknown)} (POST {create["path"]} takes {fields}): '
+                            "give each input the name of an API field")
+        if missing:
+            examples = "\n".join(
+                f'    <select name="{name}" required></select>   (filled from the list route '
+                "of the linked record)" if name.endswith("_id") else
+                f'    <input name="{name}" required>' for name in missing)
+            problems.append(f"the form {form_id} has no field for {', '.join(missing)}, which "
+                            f"POST {create['path']} requires (without it every save answers "
+                            f"422). Add to the form, for example:\n{examples}")
+    gets = [route for route in routes if route["method"] == "GET" and "{" not in route["path"]]
+    if gets and all(route["answer"] and (route["answer"]["keys"] or not route["answer"]["list"])
+                    for route in gets):
+        answered = {key for route in routes if route["answer"] for key in route["answer"]["keys"]}
+        columns = sorted({match.group(1) for match in _PLAIN_COLUMN.finditer(code)} - answered)
+        if columns:
+            problems.append("renderTable columns read fields that no API answer has: "
+                            + ", ".join(columns) + " (the answers have "
+                            + ", ".join(sorted(answered)) + "). Use those names, or give "
+                            "the column a format: (value, row) => ... that computes it.")
+    stats = next((route for route in gets if route["path"] == "/api/stats"
+                  and route["answer"] and not route["answer"]["list"]), None)
+    if stats and _STAT_LOOP.search(code):
+        keys = stats["answer"]["keys"]
+        idle = sorted(i for i in parsed.ids if i.startswith("stat-") and i[5:] not in keys)
+        if idle:
+            problems.append("the dashboard fills stat-<key> from GET /api/stats, which answers "
+                            + ", ".join(keys) + "; so " + ", ".join(idle) + " stay 0. Use "
+                            "the ids " + ", ".join(f"stat-{key}" for key in keys) + ".")
+    return "\n".join(problems) or None
+
+
 def run_generated_tests(root: Path) -> str | None:
     """Run the generated tests; None when they all pass.
 
@@ -1040,6 +1420,8 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
                 return problem
         if "backend/main.py" in written:
             problem = (check_database_calls(text("backend/main.py"), text("backend/database.py"))
+                       or check_database_arguments(text("backend/main.py"),
+                                                   text("backend/database.py"))
                        or check_routes_cover_tables(text("backend/main.py"),
                                                     text("backend/database.py"))
                        or check_route_order(text("backend/main.py"))
@@ -1050,7 +1432,8 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
         if "frontend/index.html" in written:
             extra = "\n".join(text(path.relative_to(root).as_posix())
                               for path in sorted(root.glob("backend/*.py")))
-            problem = check_frontend(text("frontend/index.html"), text("backend/main.py"), extra)
+            problem = (check_frontend(text("frontend/index.html"), text("backend/main.py"), extra)
+                       or check_page_against_api(text("frontend/index.html"), read_sheet(root)))
             if problem:
                 return problem
         if "tests/test_app.py" in written:
@@ -1303,13 +1686,14 @@ def execute(payload: DapTaskPayload) -> DapTaskOutput:
         files = [GeneratedFile(path=path, content=MOCK_FILES.get(path, f"# {path}\n"))
                  for path in payload.target_files]
         return DapTaskOutput(summary=f"Mock output for: {payload.title}", files=files)
+    interface = interface_for(payload)
     if payload.type == TaskType.TESTING:
         # The tests are one huge file: write them in small groups instead, each one
         # checked by running pytest, so one bad group costs a short correction.
-        return _execute_testing(payload)
+        return _execute_testing(payload, interface)
     if payload.type == TaskType.DATABASE and payload.stage == "schema":
         return _execute_database_schema(payload)
-    return _answer_loop(payload, prompts.build_messages(payload))
+    return _answer_loop(payload, prompts.build_messages(payload, interface=interface))
 
 
 _TEST_DEF = re.compile(r"^def (?P<name>test_\w+) *\(", re.MULTILINE)
@@ -1373,7 +1757,7 @@ def _execute_database_schema(payload: DapTaskPayload) -> DapTaskOutput:
                          duration_ms=duration_ms)
 
 
-def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
+def _execute_testing(payload: DapTaskPayload, interface: str = "") -> DapTaskOutput:
     """Write tests/test_app.py in a few small answers instead of one huge one.
 
     The task type and its target files do not change (the shared contract stays as
@@ -1397,7 +1781,7 @@ def _execute_testing(payload: DapTaskPayload) -> DapTaskOutput:
         try:
             output = _answer_loop(
                 payload, prompts.build_messages(payload, testing_group=group,
-                                                current_tests=current),
+                                                current_tests=current, interface=interface),
                 base=base, label=f"tests group {index}/{len(groups)}", keep_tests=current,
                 accept_partial=True, max_new_tests=MAX_NEW_TESTS)
         except ValueError as exc:
