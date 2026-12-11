@@ -39,7 +39,8 @@ GUIDE: dict[TaskType, str] = {
         "empty list. Write each add_<thing>, after the checks of its rules, as return "
         "insert_row(\"<things>\", {\"<field>\": <field>, ...}) and each update_<thing> as "
         "return update_row(\"<things>\", <thing>_id, {\"<field>\": <field>, ...}) instead "
-        "of building their INSERT and UPDATE SQL."
+        "of building their INSERT and UPDATE SQL. Every field the BUILD CONTRACT of "
+        "your task lists for a table is a column of that table, with exactly that name."
     ),
     TaskType.BACKEND: (
         "Write the FastAPI routes under /api for every table of backend/database.py: list "
@@ -52,7 +53,9 @@ GUIDE: dict[TaskType, str] = {
         "requirement's messages verbatim, and answer its defined statuses yourself "
         "(for example 409 for a duplicate). Declare fixed routes (like /recent) "
         "before /{id} routes. Answer lists in the exact shape and sorted order the "
-        "requirement defines, and include every field its record defines. "
+        "requirement defines, and include every field its record defines. Every "
+        "endpoint of the BUILD CONTRACT in your task exists in backend/main.py with "
+        "exactly the answer shape it states. "
         "Every CHECK constraint or allowed value of database.py (for "
         "example CHECK (status IN ('open', 'paid'))) must also be validated in the pydantic "
         "model (Literal[...] or the same values), so a bad value answers 400, never a 500. "
@@ -77,7 +80,10 @@ GUIDE: dict[TaskType, str] = {
         "its title, a table with Edit and Delete buttons, and a form to add and "
         "edit, plus buttons for the actions of the requirement. Use the ready CSS classes "
         "and the helpers of lib.js (renderTable colors status badges on its own and "
-        "showSkeleton shimmers while the first load runs); wire every search box with "
+        "showSkeleton shimmers while the first load runs); for every list answer pass "
+        "apiList(data) to renderTable, which accepts a bare list and an envelope "
+        "alike, and give renderTable the div id as a string, for example "
+        "renderTable('list-books', apiList(data), columns); wire every search box with "
         "wireSearch(...) so it calls "
         "the list route with ?search=...; call only the /api routes of backend/main.py."
     ),
@@ -184,6 +190,10 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
            "required (for example the last line of backend/main.py), and follow its comments.\n")
         + "- Use exactly the function names, routes, fields and element ids of the files you "
         "get from the other agents; do not invent other names.\n"
+        "- When the task description carries a BUILD CONTRACT, it is binding: exactly "
+        "its table names, field names, endpoints and answer shapes, in every file. "
+        "Where the template suggests another shape, the contract and the requirement "
+        "win.\n"
         "- Write complete, working, modern code for the whole requirement: no placeholders, "
         "no TODO, no example code left over.\n"
         "- Inside a FILE block write plain source code: no Markdown, no ``` fences, no "

@@ -18,6 +18,10 @@ Rules (Sprint 3, contract section 12):
   The model writes the titles and descriptions for the requirement.
 - The model also lists the records of the requirement ("records", optional);
   every description then ends with that list, so each task builds all records.
+- Every card also ends with the build contract of the brief (plan.contract_text:
+  records with their fields, the special endpoints with their answer shapes and
+  the error format), so all agents build the same application with the same
+  names and shapes; the executor checks the database and backend against it.
 - A broken answer is retried once; after that a fixed template with one task
   per type is returned.
 - When the model cannot be reached, chat() raises RuntimeError. It is not
@@ -219,6 +223,15 @@ def _with_features(cards: list[TaskCreate], chosen: list[str]) -> list[TaskCreat
     return out
 
 
+def _with_contract(cards: list[TaskCreate], brief: dict) -> list[TaskCreate]:
+    """Every card with the build contract of the brief appended to its description."""
+    text = plan.contract_text(brief)
+    if not text:
+        return cards
+    return [card.model_copy(update={"description": card.description + "\n" + text})
+            for card in cards]
+
+
 def decompose_with_brief(requirement_text: str, style: str = "modern",
                          features: list[str] | None = None) -> tuple[dict, list[TaskCreate]]:
     """Plan a requirement: the reflection brief and the file-scoped cards.
@@ -240,8 +253,8 @@ def decompose_with_brief(requirement_text: str, style: str = "modern",
         try:
             data = _extract_json(answer.text)
             full_brief = _merge_records(brief, data)
-            return full_brief, _with_features(
-                plan.expand(_to_task_creates(data, style), full_brief), chosen)
+            return full_brief, _with_contract(_with_features(
+                plan.expand(_to_task_creates(data, style), full_brief), chosen), full_brief)
         except (ValueError, json.JSONDecodeError) as exc:
             logger.warning("Decomposition attempt %d/%d unusable: %s", attempt, ATTEMPTS, exc)
             messages.append({"role": "assistant", "content": answer.text})
@@ -251,8 +264,8 @@ def decompose_with_brief(requirement_text: str, style: str = "modern",
                            "Answer again with JSON only, following the shape exactly.",
             })
     logger.warning("Using the fixed fallback template (%d areas)", len(FALLBACK_TASKS))
-    return brief, _with_features(
-        plan.expand(_to_task_creates({"tasks": FALLBACK_TASKS}, style), brief), chosen)
+    return brief, _with_contract(_with_features(
+        plan.expand(_to_task_creates({"tasks": FALLBACK_TASKS}, style), brief), chosen), brief)
 
 
 def decompose(requirement_text: str, style: str = "modern",

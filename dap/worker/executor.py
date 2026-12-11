@@ -1061,6 +1061,114 @@ def check_routes_cover_tables(main_source: str, database_source: str) -> str | N
             "POST /api/<things>, PUT /api/<things>/{id} and DELETE /api/<things>/{id}.")
 
 
+_CONTRACT_RECORD = re.compile(r"^-\s+([a-z][a-z0-9_]*)(?::\s*(.*))?$")
+_CONTRACT_ENDPOINT = re.compile(r"^-\s+(GET|POST|PUT|PATCH|DELETE)\s+(\S+)\s+->\s*(.*)$")
+_FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def contract_from_description(description: str) -> dict:
+    """The build contract of a task, read back from its description (plan.contract_text).
+
+    {"records": {table: [field, ...]}, "endpoints": [(method, path)],
+    "error_format": str}; empty pieces when the task carries no contract.
+    Only plain field names count: a value described in words is no column.
+    """
+    contract: dict = {"records": {}, "endpoints": [], "error_format": ""}
+    start = description.find("BUILD CONTRACT")
+    if start == -1:
+        return contract
+    for line in description[start:].splitlines()[1:]:
+        line = line.strip()
+        endpoint = _CONTRACT_ENDPOINT.match(line)
+        if endpoint:
+            contract["endpoints"].append((endpoint.group(1), endpoint.group(2)))
+            continue
+        if line.startswith("- Errors:"):
+            contract["error_format"] = line[len("- Errors:"):].strip()
+            continue
+        record = _CONTRACT_RECORD.match(line)
+        if record:
+            fields = [f.strip() for f in (record.group(2) or "").split(",")]
+            contract["records"][record.group(1)] = [f for f in fields if _FIELD_NAME.match(f)]
+    return contract
+
+
+_TABLE_COLUMN = re.compile(r"([a-z_][a-z0-9_]*)\s+(?:TEXT|INTEGER|REAL|NUMERIC|BLOB)\b",
+                          re.IGNORECASE)
+_SQL_WORDS = {"primary", "foreign", "unique", "check", "constraint", "key"}
+
+
+def contract_tables(database_source: str) -> dict[str, set[str]]:
+    """Table name -> column names, read from the CREATE TABLE statements.
+
+    Only typed definitions count (a name followed by TEXT/INTEGER/...):
+    constraint lines and prose of the file never match. A table whose columns
+    the parser cannot read maps to an empty set, and the caller skips it
+    instead of guessing wrongly.
+    """
+    tables: dict[str, set[str]] = {}
+    matches = list(_CREATED_TABLE.finditer(database_source))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else match.start() + 2000
+        segment = database_source[match.start():end]
+        tables[match.group(1).lower()] = {
+            column.lower() for column in _TABLE_COLUMN.findall(segment)
+            if column.lower() not in _SQL_WORDS}
+    return tables
+
+
+def check_contract_fields(contract: dict, tables: dict[str, set[str]],
+                          require_tables: bool) -> str | None:
+    """Every field of the build contract is a column of its table.
+
+    The guard against a schema that quietly drops a field of the requirement
+    (an author column nobody downstream then knows). Tables the parser cannot
+    read are skipped; a missing table counts only when require_tables (the
+    finished schema step, not the first of two steps).
+    """
+    problems = []
+    for name, fields in contract["records"].items():
+        columns = tables.get(name)
+        if columns is None:
+            if require_tables:
+                problems.append(f"the table {name} is missing")
+            continue
+        if not columns:
+            continue
+        missing = [field for field in fields if field not in columns]
+        if missing:
+            problems.append(f"table {name} has no column{'s' if len(missing) > 1 else ''} "
+                            + ", ".join(missing))
+    if not problems:
+        return None
+    return ("backend/database.py does not match the BUILD CONTRACT: "
+            + "; ".join(problems)
+            + ". Add each missing column to its CREATE TABLE with exactly that name "
+              "(TEXT works for a timestamp or a text field) and keep every existing "
+              "column unchanged: the API, the page and the tests use these names")
+
+
+def _path_matches(want: str, have: str) -> bool:
+    """Two route paths match segment by segment; a {param} matches any segment."""
+    want_parts, have_parts = want.split("/"), have.split("/")
+    return len(want_parts) == len(have_parts) and all(
+        a == b or (a.startswith("{") and a.endswith("}"))
+        or (b.startswith("{") and b.endswith("}"))
+        for a, b in zip(want_parts, have_parts))
+
+
+def check_contract_endpoints(contract: dict, routes: list[tuple[str, str]]) -> str | None:
+    """Every special endpoint of the build contract exists among the routes."""
+    missing = [(method, path) for method, path in contract["endpoints"]
+               if not any(route_method.upper() == method and _path_matches(path, route_path)
+                          for route_method, route_path in routes)]
+    if not missing:
+        return None
+    return ("backend/main.py does not have the endpoints of the BUILD CONTRACT: "
+            + ", ".join(f"{method} {path}" for method, path in missing)
+            + ". Add them with exactly the answer shapes the contract states")
+
+
 _ROUTE_METHOD = re.compile(r"@app\.(get|post|put|patch|delete)\(\s*[\"']([^\"']+)[\"']")
 
 
@@ -1341,6 +1449,51 @@ def _wrong_methods(code: str, routes: list[dict]) -> list[str]:
     return sorted(set(wrong))
 
 
+_JS_BUILTINS = {"length", "then", "catch", "map", "filter", "forEach", "find", "some",
+                "every", "slice", "push", "join", "indexOf", "includes"}
+_API_THEN = re.compile(r"api\(\s*[\"'](?P<path>/api/[^\"']+)[\"'][^)]*\)\s*\.then\(\s*\(?\s*(?P<var>\w+)\s*\)?\s*=>")
+_API_AWAIT = re.compile(r"(?:const|let|var)\s+(?P<var>\w+)\s*=\s*await\s+api\(\s*[\"'](?P<path>/api/[^\"']+)[\"']")
+
+
+def _list_answer_misuse(code: str, routes: list[dict]) -> list[str]:
+    """data.<key> read off a bare-list answer, as if the list were wrapped in an object.
+
+    The page then renders an empty table while the API is fine. Only clear cases:
+    the variable of an api() answer of a list route of a record, read with a key
+    that no record of that route has (and no JavaScript builtin).
+    """
+    lists = {route["path"].rstrip("/"): set(route["answer"]["keys"] or [])
+             for route in routes if route["method"] == "GET" and route.get("answer")
+             and route["answer"]["list"] and route["path"].count("/") == 2}
+    if not lists:
+        return []
+    problems = []
+
+    def scan(var: str, path: str, start: int) -> None:
+        keys = lists.get(path.split("?")[0].rstrip("/"))
+        if keys is None:
+            return
+        segment = code[start:start + 800]
+        stop = segment.find("api(")
+        if stop > 0:
+            segment = segment[:stop]
+        for key in sorted({m.group(1) for m in
+                           re.finditer(rf"\b{re.escape(var)}\.(\w+)", segment)}):
+            if key not in keys and key not in _JS_BUILTINS:
+                problems.append(
+                    f"the page reads {var}.{key} as if GET {path} wrapped its records in "
+                    f"an object, but GET {path} answers the bare list itself, so the "
+                    f"table stays empty. Pass the answer through apiList: "
+                    f"renderTable('list-<things>', apiList({var}), columns) "
+                    f"(apiList accepts the bare list and a wrapped one alike)")
+
+    for match in _API_THEN.finditer(code):
+        scan(match.group("var"), match.group("path"), match.end())
+    for match in _API_AWAIT.finditer(code):
+        scan(match.group("var"), match.group("path"), match.end())
+    return sorted(set(problems))
+
+
 def check_page_against_api(page: str, sheet: dict) -> str | None:
     """The page uses the API as it really is: methods, form fields, columns, stats keys.
 
@@ -1402,6 +1555,7 @@ def check_page_against_api(page: str, sheet: dict) -> str | None:
             problems.append("the dashboard fills stat-<key> from GET /api/stats, which answers "
                             + ", ".join(keys) + "; so " + ", ".join(idle) + " stay 0. Use "
                             "the ids " + ", ".join(f"stat-{key}" for key in keys) + ".")
+    problems.extend(_list_answer_misuse(code, routes))
     return "\n".join(problems) or None
 
 
@@ -1469,6 +1623,7 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
             file = root / path
             return file.read_text(encoding="utf-8") if file.is_file() else ""
 
+        contract = contract_from_description(payload.description)
         for path in sorted(p for p in written if p.endswith(".py")):
             problem = _run(root, ["-c", _RUN_FILE, path], f"{path} fails when it is loaded",
                            own=written)
@@ -1483,6 +1638,11 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
                                own=written)
             if problem:
                 return problem
+            problem = check_contract_fields(
+                contract, contract_tables(text("backend/database.py")),
+                require_tables=payload.stage != "schema")
+            if problem:
+                return problem
         if "backend/main.py" in written:
             problem = (check_database_calls(text("backend/main.py"), text("backend/database.py"))
                        or check_database_arguments(text("backend/main.py"),
@@ -1490,6 +1650,9 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
                        or check_routes_cover_tables(text("backend/main.py"),
                                                     text("backend/database.py"))
                        or check_route_order(text("backend/main.py"))
+                       or (None if "Write backend/main.py from the template" in payload.description
+                           else check_contract_endpoints(
+                               contract, _ROUTE_METHOD.findall(text("backend/main.py"))))
                        or _run(root, ["-c", _CHECK_BACKEND], "the GET routes of backend/main.py",
                                own=written))
             if problem:

@@ -1,8 +1,12 @@
 // Ready helpers of the page, loaded before the page's own script. Not written by the agents.
 //   api(path, {method, body})   fetch JSON; shows the error in #message and throws
+//   apiList(data)             the rows of a list answer, bare list or envelope
+//                               ({"count": .., "things": [..]}); use for every list
 //   showMessage(text, kind)     "ok" or "error" in the #message toast
 //   renderTable(id, rows, columns, actions)   a table with row buttons; status badges
-//                               are colored by their text, number cells align right
+//                               are colored by their text, number cells align right;
+//                               the first argument is the div id (its element works too)
+//                               and rows may be a bare list or an envelope
 //   showSkeleton(id)            a shimmer in a list div while its first load runs
 //   formData(form) / fillForm(form, record)   read and fill a form
 //   escapeHtml(value), debounce(run, ms)
@@ -26,6 +30,24 @@ async function api(path, options = {}) {
   return body;
 }
 
+// The rows of a list answer, whatever shape the route chose: a bare list, or an
+// envelope object holding the list ({"count": 3, "books": [...]}, {"items": [...]}).
+// Anything else answers an empty list instead of throwing in the page.
+function apiList(data) {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === "object") {
+    for (const value of Object.values(data)) {
+      if (Array.isArray(value)) return value;
+    }
+  }
+  return [];
+}
+
+// renderTable and showSkeleton take the id of their div; the div itself works too.
+function _targetOf(idOrElement) {
+  return typeof idOrElement === "string" ? document.getElementById(idOrElement) : idOrElement;
+}
+
 function showMessage(text, kind = "ok") {
   const message = document.getElementById("message");
   message.textContent = text;
@@ -42,14 +64,16 @@ function escapeHtml(value) {
 // A shimmer placeholder: put it on a list div before its first load; the table render
 // replaces it.
 function showSkeleton(elementId) {
-  const target = document.getElementById(elementId);
+  const target = _targetOf(elementId);
   if (target) target.classList.add("skeleton");
 }
 
 // Columns: [{ key: "title", label: "Title", format: (value, row) => "html" }]
 // Actions: [{ label: "Edit", kind: "secondary", run: (row) => ... }]
 function renderTable(elementId, rows, columns, actions = []) {
-  const target = document.getElementById(elementId);
+  const target = _targetOf(elementId);
+  if (!target) return;
+  rows = apiList(rows);
   target.classList.remove("skeleton");
   if (!rows.length) {
     target.innerHTML = '<p class="empty">Nothing here yet.</p>';
@@ -126,8 +150,7 @@ function wireSearch(inputId, route, apply) {
   const box = document.getElementById(inputId);
   if (!box) return;
   const run = () => api(`${route}?search=${encodeURIComponent(box.value.trim())}`)
-    .then((r) => apply(Array.isArray(r) ? r
-      : (Object.values(r ?? {}).find(Array.isArray) ?? [])));
+    .then((r) => apply(apiList(r)));
   box.addEventListener("input", debounce(run));
   box.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); run(); } });
 }

@@ -34,6 +34,8 @@ Read the requirement and write a short brief of it, in JSON only:
   "actions": ["one operation beyond list/create/get/update/delete, e.g. borrow an item"],
   "computed": ["record.field_name = how it is computed from that record's own fields"],
   "stats": ["snake_case_key: what it counts or adds up"],
+  "endpoints": [{"method": "GET", "path": "/api/books/recent", "response": "the newest 3 books as {\\"count\\": 3, \\"books\\": [...]}"}],
+  "error_format": "how error answers look, when the requirement defines them; else an empty string",
   "assumptions": ["one thing the requirement leaves open, decided simply"]
 }
 
@@ -41,11 +43,27 @@ Rules:
 - records: every kind of record (the nouns of the requirement), with the fields it
   gives them; at most 8 records. A value computed from other fields is not a field.
   List each record after the records it links to (customers before orders).
+  Copy a record's field list from the requirement word for word when it gives one
+  (a list of fields per record), in snake_case: every attribute it names counts —
+  who wrote, created or owns the record, its title or name, its dates and status —
+  never drop a named attribute, and never invent one it does not name.
 - computed: a value of ONE record derived from its own fields, for example
   "students.average = 0.4 * midterm + 0.6 * final" or "loans.overdue = open and
   due_date before today"; at most 6. Counts and sums over many records are stats.
 - stats: the dashboard counts and totals (GET /api/stats), as "key: what it counts",
   for example "open_orders: work orders whose status is not done"; at most 6.
+- endpoints: the requirement's own special routes outside the standard CRUD
+  ones (a recent list, a search variant, one route per action, GET /api/stats),
+  each with its method, exact path and the shape of its answer in a few words
+  (a bare list, an object like {"count": 3, "books": [...]}, the created record).
+  The standard CRUD routes of every record are built from the template and need
+  not be listed. At most 12. One convention: the list route of a record itself
+  (GET /api/<things>) answers the bare list of its records, never a wrapped
+  object; only special routes (recent, reports) answer an object, and then
+  state its keys.
+- error_format: the error body shape and status codes when the requirement
+  defines them (for example: {"error": "<message>"} with 400 for invalid input
+  and 409 for a duplicate); an empty string when it does not. One short line.
 - actions: also every change of state the requirement names (start, complete,
   return, assign, ...).
 - rules: at most 12; actions: at most 10; assumptions: at most 5.
@@ -54,7 +72,7 @@ Rules:
 
 # Fallback when the brief keeps coming back broken: no records, no rules.
 EMPTY_BRIEF = {"goal": "", "records": [], "rules": [], "actions": [], "computed": [],
-               "stats": [], "assumptions": []}
+               "stats": [], "endpoints": [], "error_format": "", "assumptions": []}
 
 
 def _extract_json(text: str) -> dict:
@@ -95,6 +113,25 @@ def _stats(value: object) -> list[str]:
     return out
 
 
+_ENDPOINT_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
+
+
+def _endpoints(value: object) -> list[dict]:
+    """The special routes of the brief: method, path and answer shape, bounded."""
+    out = []
+    for raw in value if isinstance(value, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        method = str(raw.get("method") or "").strip().upper()
+        path = " ".join(str(raw.get("path") or "").split())[:80]
+        response = " ".join(str(raw.get("response") or "").split())[:90]
+        if method in _ENDPOINT_METHODS and path.startswith("/") and response:
+            out.append({"method": method, "path": path, "response": response})
+        if len(out) == 12:
+            break
+    return out
+
+
 def stat_keys(brief: dict) -> list[str]:
     return [text.partition(":")[0] for text in brief.get("stats") or []]
 
@@ -123,6 +160,8 @@ def normalize_brief(data: object) -> dict:
         "actions": _text_list(data.get("actions"), 10),
         "computed": _text_list(data.get("computed"), 6),
         "stats": _stats(data.get("stats")),
+        "endpoints": _endpoints(data.get("endpoints")),
+        "error_format": " ".join(str(data.get("error_format") or "").split())[:200],
         "assumptions": _text_list(data.get("assumptions"), 5),
     }
 
@@ -158,7 +197,34 @@ def brief_text(brief: dict) -> str:
     for key in ("rules", "actions", "computed", "stats", "assumptions"):
         if brief.get(key):
             lines.append(f"{key.capitalize()}: " + "; ".join(brief[key]))
+    if brief.get("endpoints"):
+        lines.append("Endpoints: " + "; ".join(
+            f"{e['method']} {e['path']} -> {e['response']}" for e in brief["endpoints"]))
+    if brief.get("error_format"):
+        lines.append(f"Errors: {brief['error_format']}")
     return "\n".join(lines)
+
+
+def contract_text(brief: dict) -> str:
+    """The build contract: the names and shapes every agent must agree on.
+
+    The decomposer appends it to every card description, so the worker prompts
+    carry it verbatim and the executor checker can read it back from the task
+    (executor.contract_from_description). Empty when the brief has none.
+    """
+    lines = []
+    for record in brief.get("records") or []:
+        fields = ", ".join(record.get("fields") or [])
+        lines.append(f"- {record['name']}: {fields}" if fields else f"- {record['name']}")
+    for endpoint in brief.get("endpoints") or []:
+        lines.append(f"- {endpoint['method']} {endpoint['path']} -> {endpoint['response']}")
+    if brief.get("error_format"):
+        lines.append(f"- Errors: {brief['error_format']}")
+    if not lines:
+        return ""
+    return ("\nBUILD CONTRACT (binding: use exactly these table names, field names, "
+            "endpoints and answer shapes in every file; where the template differs, "
+            "the contract and the requirement win):\n" + "\n".join(lines))
 
 
 def records_of(brief: dict) -> list[str]:
