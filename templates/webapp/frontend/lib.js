@@ -19,7 +19,7 @@ async function api(path, options = {}) {
   if (!response.ok) {
     const detail = Array.isArray(body?.detail)
       ? body.detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join("; ")
-      : body?.detail;
+      : (body?.detail ?? body?.error);
     showMessage(detail ?? `Error ${response.status}`, "error");
     throw new Error(`${path}: ${response.status}`);
   }
@@ -125,7 +125,9 @@ function debounce(run, ms = 300) {
 function wireSearch(inputId, route, apply) {
   const box = document.getElementById(inputId);
   if (!box) return;
-  const run = () => api(`${route}?search=${encodeURIComponent(box.value.trim())}`).then(apply);
+  const run = () => api(`${route}?search=${encodeURIComponent(box.value.trim())}`)
+    .then((r) => apply(Array.isArray(r) ? r
+      : (Object.values(r ?? {}).find(Array.isArray) ?? [])));
   box.addEventListener("input", debounce(run));
   box.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); run(); } });
 }

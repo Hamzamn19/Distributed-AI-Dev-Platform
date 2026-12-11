@@ -46,7 +46,14 @@ GUIDE: dict[TaskType, str] = {
         "with search, get, create, update, delete, one route per action of the requirement "
         "and GET /api/stats. Pass the ?search= query parameter of the list routes on to the "
         "list function (def list_<things>(search: str | None = None)). Validate input with "
-        "pydantic Field limits. Every CHECK constraint or allowed value of database.py (for "
+        "pydantic Field limits — unless the requirement defines its own validation "
+        "answers (status codes, error body shape and messages), which win exactly: "
+        "then validate in the database functions with ValueError instead, quote the "
+        "requirement's messages verbatim, and answer its defined statuses yourself "
+        "(for example 409 for a duplicate). Declare fixed routes (like /recent) "
+        "before /{id} routes. Answer lists in the exact shape and sorted order the "
+        "requirement defines, and include every field its record defines. "
+        "Every CHECK constraint or allowed value of database.py (for "
         "example CHECK (status IN ('open', 'paid'))) must also be validated in the pydantic "
         "model (Literal[...] or the same values), so a bad value answers 400, never a 500. "
         "Add a limit only where the requirement or database.py states it: no pattern or "
@@ -56,6 +63,13 @@ GUIDE: dict[TaskType, str] = {
         "parameters."
     ),
     TaskType.FRONTEND: (
+        "The requirement's own pages, headings, labels, link texts and messages win "
+        "over the template layout below: build exactly the pages it defines, with "
+        "those texts verbatim, its result counts and its empty-result text, and only "
+        "the controls it asks for (no dashboard, statistics or Edit/Delete buttons "
+        "unless the requirement asks for them); when it defines separate pages, make "
+        "each one a section of the one file, reached from the shared navigation, "
+        "with the first page it names shown at /. "
         "Write a clear, modern one-page interface in plain HTML and JavaScript (no build "
         "step, no framework), on the template's layout: a sidebar with the sections, a "
         "page head, a dashboard with the counts (the most important metric first with "
@@ -71,7 +85,11 @@ GUIDE: dict[TaskType, str] = {
         "Write pytest tests with the ready TestClient. The master already tries list, "
         "create, get, update and delete of every record itself, so test what only the "
         "requirement says: one short create-and-list test per record type, then one test "
-        "per business rule (a broken rule answers 400) and per action of the requirement. "
+        "per business rule and per action of the requirement. Assert the status "
+        "codes, body shapes and messages the requirement defines (for example 400 "
+        "for invalid input, 409 for a duplicate, {\"error\": ...} bodies); when the "
+        "backend answers differently the test must fail — never adapt a test to a "
+        "wrong backend answer. "
         "Refused input answers 400 (a rule of database.py) or 422 (a Field limit of the "
         "request model): assert response.status_code in (400, 422). "
         "Keep it small: at most 10 tests, each short (a few asserts, no long setup). "
@@ -100,8 +118,8 @@ TESTING_GROUPS = (
     "the records: one short create-and-list test per record type (at most 4 tests)",
     "the actions: one test per action of the requirement, such as loan, return or "
     "reserve (at most 3 tests)",
-    "the rules and counts: one test per business rule (refused input answers 400 or "
-    "422) and "
+    "the rules and counts: one test per business rule (assert the status, body "
+    "shape and message the requirement defines) and "
     "one for GET /api/stats when the requirement has counts (at most 3 tests)",
 )
 

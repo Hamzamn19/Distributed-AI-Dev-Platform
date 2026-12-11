@@ -679,8 +679,10 @@ for path in paths:
     except Exception as exc:
         traceback.print_exc()
         sys.exit(f"GET {path} fails: {type(exc).__name__}: {exc}")
-    if response.status_code >= 500:
-        sys.exit(f"GET {path} answers {response.status_code}: {response.text[:200]}")
+    if response.status_code >= 500 or response.status_code == 422:
+        sys.exit(f"GET {path} answers {response.status_code}: {response.text[:200]} "
+                 "(a fixed path answering 422 is usually swallowed by an earlier "
+                 "/{id} route: declare fixed routes before /{id} routes)")
 # A record's list route answers the list itself (trial 17 of 9 December:
 # {"contacts": [...]} broke the page, the search and the acceptance check).
 from backend import database
@@ -701,9 +703,15 @@ with sqlite3.connect(db.DB_PATH) as connection:
     tables = {row[0] for row in connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
 for base in [p for p in paths if p.count("/") == 2 and p.split("/")[2] in tables]:
+    def rows_of(body):
+        if isinstance(body, list):
+            return body
+        if isinstance(body, dict):  # a requirement may wrap the records, e.g. {"count": n, "books": [...]}
+            return next((v for v in body.values() if isinstance(v, list)), body)
+        return body
     try:
-        every = client.get(base).json()
-        misses = client.get(base, params={"search": "zzqxjv77"}).json()
+        every = rows_of(client.get(base).json())
+        misses = rows_of(client.get(base, params={"search": "zzqxjv77"}).json())
     except Exception:
         continue  # the GET checks above already failed loudly
     if (isinstance(every, list) and every and isinstance(misses, list)

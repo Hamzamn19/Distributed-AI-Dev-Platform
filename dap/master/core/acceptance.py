@@ -102,7 +102,7 @@ def call(record, step, method, path, expected, body=None):
     detail = f"{method} {path} -> {response.status_code}"
     if response.status_code in expected:
         return add(record, step, "pass", detail), response
-    if response.status_code == 400:
+    if response.status_code in (400, 409):
         return add(record, step, "rule", f"{detail} {response.text[:160]}"), response
     return add(record, step, "fail", f"{detail} {response.text[:160]}"), response
 
@@ -113,6 +113,18 @@ def as_json(response):
         return response.json()
     except Exception:
         return None
+
+
+def rows_of(body):
+    """The records of a list answer, unwrapping a requirement's own envelope
+    (for example {"count": n, "books": [...]}); anything else is returned as-is."""
+    if isinstance(body, list):
+        return body
+    if isinstance(body, dict):
+        for value in body.values():
+            if isinstance(value, list):
+                return value
+    return body
 
 
 def skip(record, steps):
@@ -173,7 +185,7 @@ def follow(part):
 
 def first_id(things):
     try:
-        rows = client.get(f"/api/{things}").json()
+        rows = rows_of(client.get(f"/api/{things}").json())
         return rows[0]["id"] if rows else 1
     except Exception:
         return 1
@@ -331,7 +343,7 @@ for name in found:
         for needle in needles:
             outcome_s, response_s = call(name, "search", "GET",
                                          f"{base}?search={quote(needle)}", (200,))
-            rows = as_json(response_s) if outcome_s == "pass" else None
+            rows = rows_of(as_json(response_s)) if outcome_s == "pass" else None
             if isinstance(rows, list) and any(
                     isinstance(r, dict) and r.get("id") == new_id for r in rows):
                 found = True
@@ -339,7 +351,7 @@ for name in found:
             add(name, "search", "fail", f"GET {base}?search=... does not find the record "
                 "it just created: the search must filter a text column")
         outcome_s, response_s = call(name, "search", "GET", f"{base}?search=zzqxjv77", (200,))
-        rows = as_json(response_s) if outcome_s == "pass" else None
+        rows = rows_of(as_json(response_s)) if outcome_s == "pass" else None
         if isinstance(rows, list) and any(
                 isinstance(r, dict) and r.get("id") == new_id for r in rows):
             add(name, "search", "fail", f"GET {base}?search=... ignores the search: "
