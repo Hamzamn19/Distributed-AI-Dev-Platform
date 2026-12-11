@@ -1127,11 +1127,13 @@ def check_contract_fields(contract: dict, tables: dict[str, set[str]],
     finished schema step, not the first of two steps).
     """
     problems = []
+    expected = []
     for name, fields in contract["records"].items():
         columns = tables.get(name)
         if columns is None:
             if require_tables:
                 problems.append(f"the table {name} is missing")
+                expected.append(f"{name} must have exactly these columns: {', '.join(fields)}")
             continue
         if not columns:
             continue
@@ -1139,11 +1141,14 @@ def check_contract_fields(contract: dict, tables: dict[str, set[str]],
         if missing:
             problems.append(f"table {name} has no column{'s' if len(missing) > 1 else ''} "
                             + ", ".join(missing))
+            expected.append(f"{name} must have exactly these columns: {', '.join(fields)}")
     if not problems:
         return None
     return ("backend/database.py does not match the BUILD CONTRACT: "
-            + "; ".join(problems)
-            + ". Add each missing column to its CREATE TABLE with exactly that name "
+            + "; ".join(problems) + ". " + "; ".join(expected) + ". "
+            + "Write the CREATE TABLE with the full column list and keep every "
+              "existing column. "
+            + "Add each missing column to its CREATE TABLE with exactly that name "
               "(TEXT works for a timestamp or a text field) and keep every existing "
               "column unchanged: the API, the page and the tests use these names")
 
