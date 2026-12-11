@@ -613,6 +613,31 @@ export default function ProjectPage() {
         <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap font-sans text-sm text-muted">{project.requirement_text}</pre>
       </details>
 
+      <Card title="Logs" description="Every attempt by every model, newest first: what it did, what was rejected and why, and how each try ended.">
+        {(data.results ?? []).length === 0 ? (
+          <p className="text-sm text-muted">No attempts yet.</p>
+        ) : (
+          <ol className="space-y-3">
+            {[...(data.results ?? [])].reverse().map((r, i) => {
+              const task = tasks.find((t) => t.id === r.task_id);
+              const agent = agents.find((a) => a.agent_id === r.agent_id);
+              return (
+                <li key={`${r.task_id}-${r.agent_id}-${i}`} className="border-b border-line pb-3 text-sm last:border-b-0">
+                  <span className={r.success ? "font-bold text-ok" : "font-bold text-bad"}>
+                    {r.success ? "✓" : "✗"}
+                  </span>{" "}
+                  <span className="font-medium">{agent?.name ?? r.agent_id}</span>
+                  <span className="text-muted"> · {task?.title ?? r.task_id}</span>
+                  <span className="text-muted"> · {tokens(r.tokens_used)} written · {duration(r.duration_ms)}</span>
+                  {r.failure_kind && <span className="text-muted"> · {r.failure_kind}</span>}
+                  <p className="mt-1 whitespace-pre-wrap break-words">{r.success ? r.summary : (r.error ?? r.summary)}</p>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </Card>
+
       <details className="card p-4 text-sm">
         <summary className="cursor-pointer font-medium text-ink">Project map (symbols and routes)</summary>
         <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap text-xs text-muted">{map || "No Python files yet."}</pre>

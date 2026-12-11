@@ -87,7 +87,7 @@ def test_a_wrong_answer_is_corrected_with_the_error_message(real_mode):
     assert "NameError: name 'database' is not defined" in feedback
     assert calls[1][-2]["role"] == "assistant"
     assert result.files[0].content == GOOD_MAIN
-    assert result.summary == "done (corrected 1x)"
+    assert result.summary.startswith("done (corrected 1x)")
     assert (result.prompt_tokens, result.completion_tokens, result.duration_ms) == (20, 40, 60)
 
 
@@ -101,7 +101,7 @@ def test_broken_json_and_empty_files_are_also_sent_back(real_mode):
     broken = LLMResponse(text="not json at all", prompt_tokens=1, completion_tokens=1,
                          duration_ms=1)
     calls = real_mode(broken, answer({"backend/main.py": ""}), answer({"backend/main.py": GOOD_MAIN}))
-    assert executor.execute(payload()).summary == "done (corrected 2x)"
+    assert executor.execute(payload()).summary.startswith("done (corrected 2x)")
     assert "the answer has no '=== FILE: <path> ===' blocks" in calls[1][-1]["content"]
     assert "empty file: backend/main.py" in calls[2][-1]["content"]
 
@@ -334,7 +334,7 @@ def test_a_patch_that_does_not_match_asks_for_the_whole_file(real_mode):
         prompt_tokens=1, completion_tokens=1, duration_ms=1)
     calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}), bad_patch,
                       answer({"backend/main.py": GOOD_MAIN}))
-    assert executor.execute(payload()).summary == "done (corrected 2x)"
+    assert executor.execute(payload()).summary.startswith("done (corrected 2x)")
     assert "whole corrected file" in calls[2][-1]["content"]
 
 

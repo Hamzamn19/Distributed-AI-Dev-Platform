@@ -99,7 +99,7 @@ function TaskStep({ number, task, result, agents, liveEntry, canRerun, rerunning
         <Row label="Model" title={agent?.model}>{agent?.model ?? "-"}</Row>
         <Row label="Files" title={task.target_files.join(", ")}>{task.target_files.join(", ") || "-"}</Row>
         <Row label="Time">{result ? duration(result.duration_ms) : "-"}</Row>
-        <Row label="Tokens">
+        <Row label="Tokens" title="Completion tokens the model wrote; the speed is completion tokens per second of generation">
           {result ? `${tokens(result.tokens_used)}${seconds > 0 ? ` · ${(result.tokens_used / seconds).toFixed(1)}/s` : ""}` : "-"}
         </Row>
         {task.attempt > 1 && <Row label="Attempt">{task.attempt}</Row>}

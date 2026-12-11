@@ -555,7 +555,7 @@ def _complete(run: _Run, task: Task, sent: _Sent, remote: A2ATask) -> None:
         result = TaskResult(
             task_id=task.id, agent_id=sent.agent.agent_id, success=True, summary=output.summary,
             files=output.files, duration_ms=max(output.duration_ms, 0),
-            tokens_used=max(output.prompt_tokens + output.completion_tokens, 0),
+            tokens_used=max(output.completion_tokens, 0),
             gate=report,
         )
         integrator.commit_task(run.project_id, task, sent.agent.agent_id, output.files,

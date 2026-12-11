@@ -2076,6 +2076,7 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
     last_good: DapTaskOutput | None = None
     last_good_text = ""
     last_text = ""
+    problems_seen: list[str] = []  # every rejected round's problem, for the project log
     # The last answer whose only fault is failing tests: kept when a later correction
     # breaks the file (trial 8 of 8 December: 12 of 16 tests passed, then an unusable
     # patch, and the whole group was thrown away).
@@ -2196,9 +2197,13 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             output.duration_ms = duration_ms
             if round_number:
                 output.summary += f" (corrected {round_number}x)"
+            if problems_seen:
+                detail = " | ".join(p.replace("\n", " ") for p in problems_seen)
+                output.summary += f"\nCorrections: {detail[:2000]}"
             if problem:
                 output.summary += f" (tests: {problem.splitlines()[0][len(TESTS_FAIL) + 2:]})"
             return settle(output, problem)
+        problems_seen.append(problem)
         logger.warning("Task %s, answer %d: %s (answer kept in %s)", payload.title,
                        round_number + 1, problem, _keep_rejected(payload, round_number, answer.text))
         repeated = answer.text.strip() == previous
@@ -2235,7 +2240,9 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         first_line = problem.splitlines()[0] if problem else "no answer"
         last_good.summary += f" (kept after {rounds} corrections: {first_line[:120]})"
         return settle(last_good, problem)
-    raise ValueError(f"still wrong after {rounds} corrections: {problem}")
+    earlier = " | ".join(p.replace("\n", " ") for p in problems_seen[:-1])
+    raise ValueError(f"still wrong after {rounds} corrections: {problem}"
+                     + (f" Earlier problems: {earlier[:1500]}" if earlier else ""))
 
 
 # ------------------------------------------------------------ the queue of A2A tasks
