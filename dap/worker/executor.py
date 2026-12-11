@@ -314,6 +314,17 @@ HINTS: list[tuple[str, str]] = [
     ("UNIQUE constraint failed",
      "init_db() inserts sample data that is already there: insert it only when the table "
      "is empty."),
+    ("ignores the search",
+     "The list function must filter: pass the search columns to search_rows and let it "
+     "build the WHERE (or add the WHERE yourself); a search that matches nothing "
+     "answers an empty list. The route passes its ?search= value on to the function."),
+    ("answers every record",
+     "The route is not passing ?search= on: declare "
+     "def list_<things>(search: str | None = None) and call "
+     "database.list_<things>(search)."),
+    ("not a list",
+     "A base list route answers the bare list itself, returned by "
+     "database.list_<things>(search), never an envelope object."),
 ]
 
 
@@ -2176,7 +2187,10 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
         # A task the master sends again (previous_errors) starts with more variety:
         # at the usual temperature the model gives the very same first answer that
         # failed before (test of 8 December: three tries, three identical answers).
-        varied = repeated or (round_number == 0 and bool(payload.previous_errors))
+        # Every correction round also runs warmer: at 0.2 a stubborn model repeats
+        # the same wrong patch (trial: a no-op PATCH through all correction rounds).
+        varied = (repeated or round_number >= 1
+                  or (round_number == 0 and bool(payload.previous_errors)))
         options = {"temperature": REPEAT_TEMPERATURE} if varied else {}
         answer = chat(messages, json_mode=False, **options,
                       on_chunk=_live_report(round_number, payload.type.value))
