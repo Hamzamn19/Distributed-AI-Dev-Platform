@@ -334,7 +334,9 @@ def test_a_patch_that_does_not_match_asks_for_the_whole_file(real_mode):
         prompt_tokens=1, completion_tokens=1, duration_ms=1)
     calls = real_mode(answer({"backend/main.py": BROKEN_MAIN}), bad_patch,
                       answer({"backend/main.py": GOOD_MAIN}))
-    assert executor.execute(payload()).summary.startswith("done (corrected 2x)")
+    # The broken first answer burns one correction round; the malformed patch is a
+    # formatting fault and is retried as a whole file without burning another.
+    assert executor.execute(payload()).summary.startswith("done (corrected 1x)")
     assert "whole corrected file" in calls[2][-1]["content"]
 
 
@@ -1005,7 +1007,9 @@ def test_an_earlier_answer_with_some_failing_tests_is_kept_when_later_ones_break
         prompt_tokens=1, completion_tokens=1, duration_ms=1)
     rounds = executor.TEST_FIX_ROUNDS
     groups = len(executor.prompts.TESTING_GROUPS)
-    real_mode(*([answer({"tests/test_app.py": tests})] + [unusable] * rounds) * groups)
+    # Each unusable patch is a formatting fault: two free whole-file retries, then
+    # the counted rounds, all unusable.
+    real_mode(*([answer({"tests/test_app.py": tests})] + [unusable] * (rounds + 2)) * groups)
     result = executor.execute(make_testing_payload())
     assert "def test_a_route_that_does_not_exist" not in result.files[0].content
     assert result.summary == f"testing task: {groups} of {groups} groups of tests written"

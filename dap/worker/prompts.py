@@ -188,12 +188,18 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
            if revision else
            "- Start from the template: keep its import lines, the parts it marks as ready or "
            "required (for example the last line of backend/main.py), and follow its comments.\n")
+        + ("- The current content of your file is below (a scaffold generated from the "
+           "contract, or an earlier step): keep every table, function and route that is "
+           "already there, change only what your task needs and add the rest; for a small "
+           "file answer with the whole corrected file.\n"
+           if any(file.path in payload.target_files for file in payload.dependency_files)
+           else "")
         + "- Use exactly the function names, routes, fields and element ids of the files you "
         "get from the other agents; do not invent other names.\n"
         "- When the task description carries a BUILD CONTRACT, it is binding: exactly "
         "its table names, field names, endpoints and answer shapes, in every file. "
         "Where the template suggests another shape, the contract and the requirement "
-        "win.\n"
+        "win. Use the examples of the contract as your test data and validation cases.\n"
         "- Write complete, working, modern code for the whole requirement: no placeholders, "
         "no TODO, no example code left over.\n"
         "- Inside a FILE block write plain source code: no Markdown, no ``` fences, no "
@@ -221,7 +227,9 @@ def build_messages(payload: DapTaskPayload, testing_group: str = "",
     ]
     for path in payload.target_files:
         template = ("" if revision or (testing_group and current_tests)
-                    or (schema_group and current_schema) else template_text(path))
+                    or (schema_group and current_schema)
+                    or any(file.path == path for file in payload.dependency_files)
+                    else template_text(path))
         if template:
             parts.append(f"Template of {path} (fill it in):\n{template}")
     summarized = bool(interface) and payload.type == TaskType.FRONTEND

@@ -70,7 +70,8 @@ from dataclasses import dataclass, field
 
 from dap.master import a2a_client
 from dap.master.config import get_settings
-from dap.master.core import acceptance, context, features, followup, gate, integrator, selector
+from dap.master.core import (acceptance, context, features, followup, gate, integrator,
+                           scaffold, selector)
 from dap.master.db import repositories, results
 from dap.shared.enums import (
     A2A_TO_TASK_STATUS,
@@ -336,6 +337,9 @@ def run_project(project_id: str, *, client=a2a_client, poll_interval: float | No
             run.files[result.task_id] = result.files
     repositories.set_project_status(project_id, ProjectStatus.IN_PROGRESS)
     integrator.prepare(project_id)
+    # The deterministic part of the two backend files, generated from the build
+    # contract before the first task: the workers add only the rules on top.
+    scaffold.apply(project_id, project.reflection or {})
     features.install(project_id)  # the ready pack files, before the first task
     repositories.mark_stale_agents_offline(settings.heartbeat_timeout_sec)
     logger.info("Run %s of project %s: %d tasks", run.run_id, project_id, len(run.waiting))
@@ -450,6 +454,16 @@ def _dependency_files(run: _Run, task: Task) -> list[GeneratedFile]:
     for file in features.pack_files(run.features):
         if file.path.split("/")[0] in wanted:
             files.setdefault(file.path, file)
+    # A target file no finished task wrote yet still has its current content in
+    # the workspace (the template, or the build-contract scaffold): the worker
+    # must see it, so it extends the scaffold instead of starting from nothing.
+    for path in _targets(task):
+        if path not in files:
+            try:
+                files[path] = GeneratedFile(
+                    path=path, content=integrator.read_file(run.project_id, path))
+            except (OSError, ValueError):
+                pass
     # The tests call the API; the page is not what they check, and it is the biggest
     # file, so the testing task gets the backend files only (a shorter prompt).
     if task.type == TaskType.TESTING:

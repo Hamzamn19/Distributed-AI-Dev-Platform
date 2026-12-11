@@ -29,12 +29,12 @@ Read the requirement and write a short brief of it, in JSON only:
 
 {
   "goal": "one sentence: what the application does",
-  "records": [{"name": "plural_snake_case_table", "fields": ["field_name", "..."]}],
+  "records": [{"name": "plural_snake_case_table", "fields": [{"name": "id", "type": "int"}, {"name": "title", "type": "text", "constraint": "NOT NULL UNIQUE"}]}],
   "rules": ["one limit, state or check of the requirement"],
   "actions": ["one operation beyond list/create/get/update/delete, e.g. borrow an item"],
   "computed": ["record.field_name = how it is computed from that record's own fields"],
   "stats": ["snake_case_key: what it counts or adds up"],
-  "endpoints": [{"method": "GET", "path": "/api/books/recent", "response": "the newest 3 books as {\\"count\\": 3, \\"books\\": [...]}"}],
+  "endpoints": [{"method": "GET", "path": "/api/books/recent", "response": "the newest 3 books as {\\"count\\": 3, \\"books\\": [...]}]", "example": "GET answers 200 {'count': 2, 'books': [{'id': 1, 'title': 'Dune'}]}"}],
   "error_format": "how error answers look, when the requirement defines them; else an empty string",
   "assumptions": ["one thing the requirement leaves open, decided simply"]
 }
@@ -47,6 +47,11 @@ Rules:
   (a list of fields per record), in snake_case: every attribute it names counts —
   who wrote, created or owns the record, its title or name, its dates and status —
   never drop a named attribute, and never invent one it does not name.
+- Every field also gets a "type" (one of: int, real, text, date, timestamp, bool)
+  and, when the requirement implies one, a short SQL "constraint" such as
+  "NOT NULL", "UNIQUE", "CHECK (price > 0)", "DEFAULT 'open'" or
+  "CHECK (status IN ('open', 'done'))"; give the id field first, type int.
+  A link to another record is a field like customer_id of type int.
 - computed: a value of ONE record derived from its own fields, for example
   "students.average = 0.4 * midterm + 0.6 * final" or "loans.overdue = open and
   due_date before today"; at most 6. Counts and sums over many records are stats.
@@ -60,7 +65,9 @@ Rules:
   not be listed. At most 12. One convention: the list route of a record itself
   (GET /api/<things>) answers the bare list of its records, never a wrapped
   object; only special routes (recent, reports) answer an object, and then
-  state its keys.
+  state its keys. Give each endpoint an "example": one concrete request and
+  answer with real values (a JSON body for POST/PUT, the status code and the
+  answer shape for GET), short enough to copy into a test.
 - error_format: the error body shape and status codes when the requirement
   defines them (for example: {"error": "<message>"} with 400 for invalid input
   and 409 for a duplicate); an empty string when it does not. One short line.
@@ -117,7 +124,7 @@ _ENDPOINT_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 
 def _endpoints(value: object) -> list[dict]:
-    """The special routes of the brief: method, path and answer shape, bounded."""
+    """The special routes of the brief: method, path, answer shape and example."""
     out = []
     for raw in value if isinstance(value, list) else []:
         if not isinstance(raw, dict):
@@ -125,11 +132,102 @@ def _endpoints(value: object) -> list[dict]:
         method = str(raw.get("method") or "").strip().upper()
         path = " ".join(str(raw.get("path") or "").split())[:80]
         response = " ".join(str(raw.get("response") or "").split())[:90]
+        example = " ".join(str(raw.get("example") or "").split())[:220]
         if method in _ENDPOINT_METHODS and path.startswith("/") and response:
-            out.append({"method": method, "path": path, "response": response})
+            out.append({"method": method, "path": path, "response": response,
+                        "example": example})
         if len(out) == 12:
             break
     return out
+
+
+# Field types of the brief and their SQLite column type. A field of the brief is
+# stored canonically as "name:type constraint" ("title" alone stays "title").
+FIELD_TYPES = {"int", "real", "text", "date", "timestamp", "bool"}
+_TYPE_ALIASES = {"integer": "int", "float": "real", "number": "real",
+                 "string": "text", "str": "text", "boolean": "bool"}
+SQL_TYPES = {"int": "INTEGER", "real": "REAL", "text": "TEXT", "date": "TEXT",
+             "timestamp": "TEXT", "bool": "INTEGER"}
+
+
+def _field_type(raw: object) -> str:
+    kind = str(raw or "").strip().lower()
+    kind = _TYPE_ALIASES.get(kind, kind)
+    return kind if kind in FIELD_TYPES else "text"
+
+
+def _constraint(raw: object) -> str:
+    """A short SQL fragment, cleaned of anything that could end the statement."""
+    text = " ".join(str(raw or "").split())
+    text = re.sub(r"[^A-Za-z0-9_ ()'<>=,.-]+", " ", text).strip()[:60]
+    return "" if ";" in text else text
+
+
+def _field_spec(raw: object) -> str | None:
+    """One field of a record in canonical "name:type constraint" form (or None)."""
+    if isinstance(raw, dict):
+        name = re.sub(r"[^a-z0-9_]+", "_", str(raw.get("name") or "").strip().lower()).strip("_")
+        if not name:
+            return None
+        constraint = _constraint(raw.get("constraint"))
+        return f"{name}:{_field_type(raw.get('type'))}" + (f" {constraint}" if constraint else "")
+    text = " ".join(str(raw).split())
+    name = re.sub(r"[^a-z0-9_]+", "_", text.split(":")[0].split()[0].lower()).strip("_") if text else ""
+    if not name:
+        return None
+    if ":" not in text:
+        return name
+    kind, _, rest = text.partition(":")
+    parts = rest.split(None, 1)
+    constraint = _constraint(parts[1] if len(parts) > 1 else "")
+    return f"{name}:{_field_type(parts[0] if parts else '')}" + (f" {constraint}" if constraint else "")
+
+
+def _fields(value: object) -> list[str]:
+    """The fields of one record (objects or strings), canonical, bounded, deduped."""
+    out, seen = [], set()
+    for raw in value if isinstance(value, list) else []:
+        spec = _field_spec(raw)
+        name = parse_field(spec)[0] if spec else ""
+        if spec and name and name not in seen:
+            seen.add(name)
+            out.append(spec)
+        if len(out) == 20:
+            break
+    return out
+
+
+def parse_field(spec: str) -> tuple[str, str, str]:
+    """(name, type, constraint) of a canonical field spec ("price:real CHECK ...")."""
+    head, _, tail = str(spec).partition(":")
+    name = head.strip().split()[0] if head.strip() else ""
+    parts = tail.split(None, 1)
+    kind = _field_type(parts[0] if parts else "")
+    constraint = parts[1].strip() if len(parts) > 1 and ":" in str(spec) else ""
+    return name, (kind if ":" in str(spec) else "text"), constraint
+
+
+def table_ddl(record: dict, known: set[str] | None = None) -> str:
+    """The CREATE TABLE statement of one brief record, from its typed fields."""
+    known = known or set()
+    columns, has_id = [], False
+    for spec in record.get("fields") or []:
+        name, kind, constraint = parse_field(str(spec))
+        if not name:
+            continue
+        if name == "id":
+            columns.append("id INTEGER PRIMARY KEY AUTOINCREMENT")
+            has_id = True
+            continue
+        column = f"{name} {SQL_TYPES[kind]}"
+        if constraint:
+            column += f" {constraint}"
+        elif kind == "int" and name.endswith("_id") and name[:-3] + "s" in known:
+            column += f" REFERENCES {name[:-3]}s(id)"
+        columns.append(column)
+    if not has_id:
+        columns.insert(0, "id INTEGER PRIMARY KEY AUTOINCREMENT")
+    return f"CREATE TABLE IF NOT EXISTS {record['name']} ({', '.join(columns)});"
 
 
 def stat_keys(brief: dict) -> list[str]:
@@ -145,7 +243,7 @@ def normalize_brief(data: object) -> dict:
     for raw in raw_records if isinstance(raw_records, list) else []:
         if isinstance(raw, dict):
             name = re.sub(r"[^a-z0-9_]+", "_", str(raw.get("name") or "").strip().lower()).strip("_")
-            fields = _text_list(raw.get("fields"), 20)
+            fields = _fields(raw.get("fields"))
         else:
             name = re.sub(r"[^a-z0-9_]+", "_", str(raw).strip().lower()).strip("_")
             fields = []
@@ -199,7 +297,9 @@ def brief_text(brief: dict) -> str:
             lines.append(f"{key.capitalize()}: " + "; ".join(brief[key]))
     if brief.get("endpoints"):
         lines.append("Endpoints: " + "; ".join(
-            f"{e['method']} {e['path']} -> {e['response']}" for e in brief["endpoints"]))
+            f"{e['method']} {e['path']} -> {e['response']}"
+            + (f" (example: {e['example']})" if e.get("example") else "")
+            for e in brief["endpoints"]))
     if brief.get("error_format"):
         lines.append(f"Errors: {brief['error_format']}")
     return "\n".join(lines)
@@ -212,12 +312,20 @@ def contract_text(brief: dict) -> str:
     carry it verbatim and the executor checker can read it back from the task
     (executor.contract_from_description). Empty when the brief has none.
     """
+    records = brief.get("records") or []
     lines = []
-    for record in brief.get("records") or []:
+    for record in records:
         fields = ", ".join(record.get("fields") or [])
         lines.append(f"- {record['name']}: {fields}" if fields else f"- {record['name']}")
+    if records:
+        known = {record["name"] for record in records}
+        lines.append("Tables (create exactly these columns):")
+        lines += [f"  {table_ddl(record, known)}" for record in records]
     for endpoint in brief.get("endpoints") or []:
-        lines.append(f"- {endpoint['method']} {endpoint['path']} -> {endpoint['response']}")
+        line = f"- {endpoint['method']} {endpoint['path']} -> {endpoint['response']}"
+        if endpoint.get("example"):
+            line += f"; example: {endpoint['example']}"
+        lines.append(line)
     if brief.get("error_format"):
         lines.append(f"- Errors: {brief['error_format']}")
     if not lines:
@@ -264,8 +372,17 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
     stats_page = _shared({"keys": stat_keys(brief)}, "Dashboard cards, one per key of "
                          "GET /api/stats (<span id=\"stat-<key>\">)", "keys", ", ")
 
-    ids = {name: str(uuid.uuid4()) for name in (
-        "db_schema", "db_logic", "be_routes", "be_actions", "fe_page", "fe_actions", "tests")}
+    # Task sizing: with three records or more, the functions and the routes are
+    # split into cards of at most two tables (one giant answer for every table at
+    # once is where small models lose the thread); with fewer, the classic cards.
+    names = records_of(brief)
+    groups = ([names[i:i + 2] for i in range(0, len(names), 2)] if len(names) >= 3
+              else [names])
+    split = len(groups) > 1
+    keys = ("db_schema", *(f"db_logic_{i}" for i in range(len(groups))),
+            *(f"be_routes_{i}" for i in range(len(groups))),
+            "be_actions", "fe_page", "fe_actions", "tests")
+    ids = {name: str(uuid.uuid4()) for name in keys}
 
     # The records line the worker splits the schema by and the acceptance check reads.
     # The decomposer adds it from its own answer; when that answer was unusable and
@@ -277,7 +394,7 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
     def card(key: str, kind: TaskType, title: str, description: str,
              depends: list[str], files: list[str], acceptance: list[str],
              stage: str | None = None) -> TaskCreate:
-        if covers and "This task covers all of them" not in description:
+        if covers and "This task covers" not in description:
             description += covers
         return TaskCreate(id=ids[key], title=title, description=description,
                           type=kind, depends_on=[ids[d] for d in depends],
@@ -291,38 +408,57 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
     be_note = f"\nThe area to build ({backend.title}): {backend.description}" if backend else ""
     fe_note = f"\nThe area to build ({frontend.title}): {frontend.description}" if frontend else ""
 
-    return [
-        card("db_schema", TaskType.DATABASE,
+    cards = [card("db_schema", TaskType.DATABASE,
              "Database: schema, tables and sample data",
-             "Write backend/database.py from the template: init_db() creates one table per "
-             "record with its columns, keys and constraints, inserts sample data only when a "
-             "table is empty, and can run twice safely. This is the first of two steps on "
-             "the same file; the next step adds the functions." + db_note + rules + computed_db,
+             "backend/database.py starts as a scaffold generated from the build contract "
+             "(the tables of the contract and the five CRUD functions of every table are "
+             "already there): keep every table and function, make init_db() create the "
+             "tables of the contract exactly as written there, and add 3 to 5 sample rows "
+             "to every empty table (only when it is empty, so init_db() can run twice). "
+             "This is the first step on the file; the next steps add the business rules."
+             + db_note + rules + computed_db,
              [], ["backend/database.py"],
-             ["from backend import database; database.init_db()"], stage="schema"),
-        card("db_logic", TaskType.DATABASE,
-             "Database: CRUD and business-rule functions",
+             ["from backend import database; database.init_db()"], stage="schema")]
+    previous_db = "db_schema"
+    for index, group in enumerate(groups):
+        only = (f"\nThis task covers only these tables: {', '.join(group)}: write their "
+                "five functions and the business functions of these tables; keep every "
+                "function written so far." if split else "")
+        cards.append(card(f"db_logic_{index}", TaskType.DATABASE,
+             "Database: CRUD and business-rule functions" if not split else
+             f"Database: functions of {', '.join(group)}",
              "Extend backend/database.py: the five list_/get_/add_/update_/delete_ functions "
-             "for EVERY table, the search filtering a text column, and one function per "
-             "business rule or action of the requirement. Keep the schema of the previous "
-             "step; the file you receive already has it." + db_note + rules + actions +
-             computed_db + stats_db,
-             ["db_schema"], ["backend/database.py"],
-             ["from backend import database; database.init_db()"]),
-        card("be_routes", TaskType.BACKEND,
-             "Backend: CRUD routes for every record",
-             "Write backend/main.py from the template: the FastAPI /api routes for every "
-             "table of backend/database.py (list with ?search=, get, create, update, delete), "
-             "calling only functions that database.py really defines. This is the first of "
-             "two steps on the same file." + be_note,
-             ["db_logic"], ["backend/main.py"],
-             ["from backend.main import app"]),
+             "for EVERY table" + (" of this task" if split else "") + ", the search filtering "
+             "a text column, and one function per business rule or action of the requirement "
+             "for these tables. Keep the schema and every existing function (the scaffold "
+             "CRUD included); the file you receive already has them." + only
+             + db_note + rules + actions + computed_db + stats_db,
+             [previous_db], ["backend/database.py"],
+             ["from backend import database; database.init_db()"]))
+        previous_db = f"db_logic_{index}"
+    previous_be: str | None = None
+    for index, group in enumerate(groups):
+        only = (f"\nThis task covers only these tables: {', '.join(group)}: write the routes "
+                "of these tables; keep every route written so far." if split else "")
+        cards.append(card(f"be_routes_{index}", TaskType.BACKEND,
+             "Backend: CRUD routes for every record" if not split else
+             f"Backend: CRUD routes of {', '.join(group)}",
+             "backend/main.py starts as a scaffold generated from the build contract (the "
+             "CRUD routes of every table are already there): keep them, adjust the request "
+             "bodies and validation to the contract, and add the routes that are missing "
+             "(list with ?search=, get, create, update, delete), calling only functions "
+             "that database.py really defines." + only + be_note,
+             [previous_db if index == 0 else previous_be], ["backend/main.py"],
+             ["from backend.main import app"], stage="routes"))
+        previous_be = f"be_routes_{index}"
+    cards += [
         card("be_actions", TaskType.BACKEND,
              "Backend: action routes, validation and stats",
              "Extend backend/main.py: one route per action of the requirement, GET /api/stats, "
-             "and the pydantic validation of every body. Keep the routes of the previous step." +
+             "and the pydantic validation of every body. Keep the CRUD routes of the scaffold "
+             "and of the previous step." +
              be_note + rules + actions + stats + computed,
-             ["be_routes"], ["backend/main.py"],
+             [previous_be], ["backend/main.py"],
              ["from backend.main import app"]),
         card("fe_page", TaskType.FRONTEND,
              "Frontend: layout, dashboard and record sections",
@@ -330,7 +466,7 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
              "dashboard with the most important count first, one panel per record with its "
              "table and search box, and the forms. This is the first of two steps on the "
              "same file." + fe_note + stats_page + computed,
-             ["be_routes"], ["frontend/index.html"], [], stage="page"),
+             [previous_be], ["frontend/index.html"], [], stage="page"),
         card("fe_actions", TaskType.FRONTEND,
              "Frontend: forms, actions and error handling",
              "Extend frontend/index.html: wire every form, Edit/Delete button, search box and "
@@ -341,10 +477,13 @@ def expand(base_tasks: list[TaskCreate], brief: dict) -> list[TaskCreate]:
              testing.title if testing else "Automated tests",
              (testing.description if testing else
               "Write pytest tests of the API and the business rules.") +
-             f"\nTest groups: {'; '.join(_GROUPS)}." + rules + actions + stats + computed,
+             f"\nTest groups: {'; '.join(_GROUPS)}. "
+             "Use the examples of the BUILD CONTRACT as test data: POST each example "
+             "and expect the documented answer." + rules + actions + stats + computed,
              ["be_actions"], ["tests/test_app.py"],
              ["python -m pytest -q tests/test_app.py"]),
     ]
+    return cards
 
 
 _GROUPS = ("records (create and list per record)", "actions (one per action)",

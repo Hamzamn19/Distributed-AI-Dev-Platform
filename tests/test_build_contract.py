@@ -24,7 +24,8 @@ BRIEF = {
     "records": [{"name": "books", "fields": ["title", "author"]}],
     "endpoints": [
         {"method": "get", "path": "/api/books/recent",
-         "response": '{"count": 3, "books": [...]}'},
+         "response": '{"count": 3, "books": [...]}',
+         "example": 'answers 200 {"count": 1, "books": [{"id": 1}]}'},
         {"method": "DELETE", "path": "/api/books/{id}/borrow", "response": "the loan"},
         {"method": "FETCH", "path": "/api/nope", "response": "bad method"},
         {"method": "GET", "path": "no-slash", "response": "bad path"},
@@ -39,8 +40,10 @@ def test_normalize_keeps_only_well_formed_endpoints():
     brief = plan.normalize_brief(BRIEF)
     assert brief["endpoints"] == [
         {"method": "GET", "path": "/api/books/recent",
-         "response": '{"count": 3, "books": [...]}'},
-        {"method": "DELETE", "path": "/api/books/{id}/borrow", "response": "the loan"},
+         "response": '{"count": 3, "books": [...]}',
+         "example": 'answers 200 {"count": 1, "books": [{"id": 1}]}'},
+        {"method": "DELETE", "path": "/api/books/{id}/borrow", "response": "the loan",
+         "example": ""},
     ]
     assert brief["error_format"] == '{"error": "<message>"} with 400 invalid, 409 duplicate'
 
@@ -54,7 +57,8 @@ def test_contract_text_lists_fields_endpoints_and_errors():
     text = plan.contract_text(plan.normalize_brief(BRIEF))
     assert "BUILD CONTRACT" in text
     assert "- books: title, author" in text
-    assert '- GET /api/books/recent -> {"count": 3, "books": [...]}' in text
+    assert '- GET /api/books/recent -> {"count": 3, "books": [...]}; example:' in text
+    assert "CREATE TABLE IF NOT EXISTS books" in text  # the contract carries the DDL
     assert '- Errors: {"error": "<message>"} with 400 invalid, 409 duplicate' in text
 
 
@@ -112,8 +116,9 @@ def test_contract_round_trips_through_a_description():
     description = "Write the file." + plan.contract_text(plan.normalize_brief(BRIEF))
     contract = executor.contract_from_description(description)
     assert contract["records"] == {"books": ["title", "author"]}
-    assert contract["endpoints"] == [("GET", "/api/books/recent"),
-                                     ("DELETE", "/api/books/{id}/borrow")]
+    assert [(e["method"], e["path"]) for e in contract["endpoints"]] == [
+        ("GET", "/api/books/recent"), ("DELETE", "/api/books/{id}/borrow")]
+    assert contract["endpoints"][0]["example"].startswith("answers 200")
     assert contract["error_format"].startswith('{"error"')
 
 
@@ -150,11 +155,15 @@ def test_an_unreadable_table_is_skipped_and_a_missing_one_flagged_only_at_the_en
     assert problem and "books" in problem
 
 
+def _endpoint(method: str, path: str) -> dict:
+    return {"method": method, "path": path, "response": "", "example": ""}
+
+
 def test_contract_endpoints_must_exist_with_any_parameter_name():
     contract = {"records": {}, "error_format": "",
-                "endpoints": [("GET", "/api/books/recent"),
-                              ("POST", "/api/books/{id}/borrow"),
-                              ("DELETE", "/api/books/{id}/borrow")]}
+                "endpoints": [_endpoint("GET", "/api/books/recent"),
+                              _endpoint("POST", "/api/books/{id}/borrow"),
+                              _endpoint("DELETE", "/api/books/{id}/borrow")]}
     routes = [("get", "/api/books/recent"), ("post", "/api/books/{book_id}/borrow")]
     problem = executor.check_contract_endpoints(contract, routes)
     assert problem and "DELETE /api/books/{id}/borrow" in problem
@@ -168,7 +177,7 @@ def test_contract_endpoint_query_string_matches_the_plain_route():
     # the plain GET /api/books with a query parameter (trial: the checker
     # rejected a correct backend for the '?search=' suffix alone).
     contract = {"records": {}, "error_format": "",
-                "endpoints": [("GET", "/api/books?search=<text>")]}
+                "endpoints": [_endpoint("GET", "/api/books?search=<text>")]}
     assert executor.check_contract_endpoints(contract, [("get", "/api/books")]) is None
 
 
@@ -216,3 +225,60 @@ def test_lib_js_unwraps_lists_and_accepts_ids_or_elements():
     if node:
         result = subprocess.run([node, "--check", str(lib)], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
+
+
+# --- contract v2: typed fields and task sizing --------------------------------
+
+def test_typed_fields_become_canonical_specs_and_ddl():
+    brief = plan.normalize_brief({"records": [{"name": "books", "fields": [
+        {"name": "id", "type": "int"},
+        {"name": "title", "type": "string", "constraint": "NOT NULL UNIQUE"},
+        {"name": "price", "type": "float", "constraint": "CHECK (price > 0)"},
+        {"name": "pages", "type": "integer"},
+    ]}]})
+    fields = brief["records"][0]["fields"]
+    assert fields[0] == "id:int"
+    assert fields[1] == "title:text NOT NULL UNIQUE"
+    assert fields[2] == "price:real CHECK (price > 0)"
+    assert fields[3] == "pages:int"
+    ddl = plan.table_ddl(brief["records"][0], {"books"})
+    assert ddl.startswith("CREATE TABLE IF NOT EXISTS books (id INTEGER PRIMARY KEY")
+    assert "title TEXT NOT NULL UNIQUE" in ddl and "price REAL CHECK (price > 0)" in ddl
+
+
+def test_contract_round_trip_keeps_field_names_of_typed_specs():
+    brief = plan.normalize_brief({"records": [{"name": "books", "fields": [
+        {"name": "title", "type": "text", "constraint": "NOT NULL"}]}]})
+    contract = executor.contract_from_description(plan.contract_text(brief))
+    assert contract["records"] == {"books": ["title"]}
+
+
+def _base_tasks() -> list[TaskCreate]:
+    return [_card(t) for t in (TaskType.DATABASE, TaskType.BACKEND,
+                              TaskType.FRONTEND, TaskType.TESTING)]
+
+
+def test_many_records_split_db_and_backend_cards():
+    brief = plan.normalize_brief({"records": [
+        {"name": name, "fields": [{"name": "title", "type": "text"}]}
+        for name in ("books", "authors", "loans", "members")]})
+    cards = plan.expand(_base_tasks(), brief)
+    db_logic = [c for c in cards if "functions of" in c.title]
+    be_routes = [c for c in cards if "CRUD routes of" in c.title]
+    assert len(db_logic) == 2 and len(be_routes) == 2
+    assert "books, authors" in db_logic[0].title
+    # Chained on the same file: schema first, each split card on the previous one.
+    assert db_logic[0].depends_on == [cards[0].id]
+    assert db_logic[1].depends_on == [db_logic[0].id]
+    assert "This task covers only these tables: loans, members" in db_logic[1].description
+    by_title = {c.title: c for c in cards}
+    assert by_title["Backend: action routes, validation and stats"].depends_on == [be_routes[-1].id]
+    assert by_title["Frontend: layout, dashboard and record sections"].depends_on == [be_routes[-1].id]
+
+
+def test_two_records_keep_the_classic_seven_cards():
+    brief = plan.normalize_brief({"records": [
+        {"name": name, "fields": []} for name in ("books", "authors")]})
+    cards = plan.expand(_base_tasks(), brief)
+    assert len(cards) == 7
+    assert any(c.title == "Database: CRUD and business-rule functions" for c in cards)

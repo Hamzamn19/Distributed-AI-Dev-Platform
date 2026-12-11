@@ -262,4 +262,7 @@ def test_the_revision_prompt_uses_the_current_files_not_the_template(tmp_path, m
     normal = revision.model_copy(update={"type": TaskType.BACKEND, "title": "backend task",
                                          "description": "d"})
     system, user = (m["content"] for m in prompts.build_messages(normal))
-    assert "Template of backend/main.py" in user  # a build task still starts from it
+    # A build task that receives the current file (the scaffold or an earlier step)
+    # starts from it, not from the template.
+    assert "Template of backend/main.py" not in user
+    assert "# the real app" in user

@@ -659,6 +659,59 @@ print("tables:", ", ".join(tables))
 '''
 
 # main.py: every GET route without a path parameter answers without a server error.
+# The contract over real HTTP: the list route of every contract record answers
+# a bare list, and every special endpoint answers without a server error (the
+# examples of the contract are sent as the request bodies, BackendForge style).
+_CHECK_HTTP_PROBE = '''
+import json, re, sys
+sys.path.insert(0, ".")
+contract = json.loads(__DAP_CONTRACT_JSON__)
+from fastapi.testclient import TestClient
+from backend.main import app
+client = TestClient(app, raise_server_exceptions=False)
+problems = []
+
+def _body(text):
+    start = text.find("{")
+    if start == -1:
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(text[start:])
+    except Exception:
+        return None
+    return value if isinstance(value, dict) else None
+
+def _call(method, path, body=None):
+    target = re.sub(r"[{][^}]+[}]", "1", path.split("?")[0])
+    fn = getattr(client, method.lower())
+    return fn(target, json=body) if body is not None else fn(target)
+
+for table in contract["records"]:
+    reply = client.get(f"/api/{table}")
+    if reply.status_code != 200:
+        problems.append(f"GET /api/{table} answers {reply.status_code}")
+    elif not isinstance(reply.json(), list):
+        problems.append(f"GET /api/{table} does not answer a bare list")
+for endpoint in contract["endpoints"]:
+    method, path = endpoint["method"], endpoint["path"]
+    body = _body(endpoint.get("example", "")) if method in ("POST", "PUT", "PATCH") else None
+    try:
+        reply = _call(method, path, body)
+    except Exception as exc:
+        problems.append(f"{method} {path} raises {type(exc).__name__}: {exc}")
+        continue
+    if reply.status_code >= 500:
+        problems.append(f"{method} {path} answers {reply.status_code}: {reply.text[:160]}")
+    elif method == "GET" and "{" not in path and reply.status_code not in (200, 404):
+        problems.append(f"{method} {path} answers {reply.status_code}")
+    elif (method == "GET" and reply.status_code == 200 and "count" in endpoint.get("response", "")
+          and not isinstance(reply.json(), dict)):
+        problems.append(f"{method} {path} should answer an object (with count), not a list")
+if problems:
+    sys.exit("the contract over HTTP:\\n" + "\\n".join(problems[:6]))
+print("http probe ok")
+'''
+
 _CHECK_BACKEND = '''
 import sys, traceback
 sys.path.insert(0, ".")
@@ -1069,9 +1122,10 @@ _FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 def contract_from_description(description: str) -> dict:
     """The build contract of a task, read back from its description (plan.contract_text).
 
-    {"records": {table: [field, ...]}, "endpoints": [(method, path)],
-    "error_format": str}; empty pieces when the task carries no contract.
-    Only plain field names count: a value described in words is no column.
+    {"records": {table: [field, ...]}, "endpoints": [{method, path, response,
+    example}], "error_format": str}; empty pieces when the task carries no
+    contract. A field spec of the contract v2 ("price:real CHECK (price > 0)")
+    counts by its name only: a value described in words is no column.
     """
     contract: dict = {"records": {}, "endpoints": [], "error_format": ""}
     start = description.find("BUILD CONTRACT")
@@ -1081,15 +1135,23 @@ def contract_from_description(description: str) -> dict:
         line = line.strip()
         endpoint = _CONTRACT_ENDPOINT.match(line)
         if endpoint:
-            contract["endpoints"].append((endpoint.group(1), endpoint.group(2)))
+            shape, _, example = endpoint.group(3).partition("; example:")
+            contract["endpoints"].append({
+                "method": endpoint.group(1), "path": endpoint.group(2),
+                "response": shape.strip(), "example": example.strip()})
             continue
         if line.startswith("- Errors:"):
             contract["error_format"] = line[len("- Errors:"):].strip()
             continue
         record = _CONTRACT_RECORD.match(line)
         if record:
-            fields = [f.strip() for f in (record.group(2) or "").split(",")]
-            contract["records"][record.group(1)] = [f for f in fields if _FIELD_NAME.match(f)]
+            names = []
+            for spec in (record.group(2) or "").split(","):
+                spec = spec.strip()
+                name = spec.split(":")[0].split()[0] if spec.split() else ""
+                if _FIELD_NAME.match(name) and name not in names:
+                    names.append(name)
+            contract["records"][record.group(1)] = names
     return contract
 
 
@@ -1164,9 +1226,9 @@ def _path_matches(want: str, have: str) -> bool:
 
 def check_contract_endpoints(contract: dict, routes: list[tuple[str, str]]) -> str | None:
     """Every special endpoint of the build contract exists among the routes."""
-    missing = [(method, path) for method, path in contract["endpoints"]
-               if not any(route_method.upper() == method
-                          and _path_matches(path.split("?")[0], route_path)
+    missing = [(endpoint["method"], endpoint["path"]) for endpoint in contract["endpoints"]
+               if not any(route_method.upper() == endpoint["method"]
+                          and _path_matches(endpoint["path"].split("?")[0], route_path)
                           for route_method, route_path in routes)]
     if not missing:
         return None
@@ -1656,11 +1718,15 @@ def verify(payload: DapTaskPayload, output: DapTaskOutput) -> str | None:
                        or check_routes_cover_tables(text("backend/main.py"),
                                                     text("backend/database.py"))
                        or check_route_order(text("backend/main.py"))
-                       or (None if "Write backend/main.py from the template" in payload.description
+                       or (None if payload.stage == "routes"
+                           or "Write backend/main.py from the template" in payload.description
                            else check_contract_endpoints(
                                contract, _ROUTE_METHOD.findall(text("backend/main.py"))))
                        or _run(root, ["-c", _CHECK_BACKEND], "the GET routes of backend/main.py",
-                               own=written))
+                               own=written)
+                       or _run(root, ["-c", _CHECK_HTTP_PROBE.replace(
+                           "__DAP_CONTRACT_JSON__", repr(json.dumps(contract)))],
+                           "the contract endpoints of backend/main.py over HTTP", own=written))
             if problem:
                 return problem
         if "frontend/index.html" in written:
@@ -1798,8 +1864,10 @@ PATCH_FORMAT = (
     ">>>>>>> REPLACE\n"
     "=== END PATCH ===\n"
     "One PATCH block may hold several SEARCH/REPLACE parts, applied in order; never put "
-    "a whole file in SEARCH. Write no other text than the SUMMARY line and the PATCH "
-    "blocks, no Markdown fences."
+    "a whole file in SEARCH. Every SEARCH part must appear exactly once in the file: "
+    "copy a few unchanged lines around the change so it is unique, and never repeat "
+    "the SEARCH lines as the new lines - the new lines must really change something. "
+    "Write no other text than the SUMMARY line and the PATCH blocks, no Markdown fences."
 )
 
 WHOLE_FILE_FORMAT = (
@@ -2093,7 +2161,12 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             if dropped:
                 kept.summary += f" ({dropped} failing new tests dropped)"
         return kept
-    for round_number in range(1 + rounds):
+    # A malformed patch (SEARCH not found, not unique, or changing nothing) is a
+    # formatting fault, not a wrong answer: the next whole-file try does not burn
+    # one of the correction rounds (at most two such free retries per task).
+    format_retries = 0
+    round_number = 0
+    while round_number <= rounds:
         if cancel_requested():
             raise TaskCanceled("cancelled by the user")
         # plain text blocks; RuntimeError: model down — streamed, so the master's
@@ -2213,6 +2286,15 @@ def _answer_loop(payload: DapTaskPayload, first: list[dict],
             # The same patch again will not apply better, and missing elements mean a
             # page without its body (trials 5 and 9): ask for the whole file.
             format_hint = WHOLE_FILE_FORMAT
+        format_problem = ("SEARCH lines were not found" in problem
+                          or "SEARCH lines are found" in problem
+                          or "no <<<<<<< SEARCH" in problem
+                          or "has no ======= line" in problem
+                          or problem.startswith("your PATCH changes nothing"))
+        if format_problem and format_retries < 2:
+            format_retries += 1
+        else:
+            round_number += 1
         cause = hint(problem) or name_hint(problem, payload)
         same = ("\nYour answer was exactly the same as your previous one, so the problem is "
                 "still there: change the failing line." if repeated else "")
