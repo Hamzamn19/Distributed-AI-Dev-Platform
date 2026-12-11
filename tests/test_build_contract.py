@@ -277,6 +277,21 @@ def test_many_records_split_db_and_backend_cards():
     assert by_title["Frontend: layout, dashboard and record sections"].depends_on == [be_routes[-1].id]
 
 
+def test_a_base_list_endpoint_is_normalized_to_the_bare_list():
+    # The planner copied the envelope of a requirement into the contract for the
+    # base list route; the contract must fix the bare list there (the sheet
+    # demands it), while a special route keeps its object shape.
+    brief = plan.normalize_brief({"records": [{"name": "books", "fields": ["title"]}],
+        "endpoints": [
+            {"method": "GET", "path": "/api/books?search=<text>",
+             "response": '{"count": 2, "books": [...]}', "example": "answers 200"},
+            {"method": "GET", "path": "/api/books/recent",
+             "response": '{"count": 3, "books": [...]}'},]})
+    assert brief["endpoints"][0]["response"] == "the bare list of records"
+    assert brief["endpoints"][0]["example"] == ""
+    assert "count" in brief["endpoints"][1]["response"]
+
+
 def test_two_records_keep_the_classic_seven_cards():
     brief = plan.normalize_brief({"records": [
         {"name": name, "fields": []} for name in ("books", "authors")]})

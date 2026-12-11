@@ -99,6 +99,40 @@ def test_apply_never_overwrites_a_workers_file(tmp_path, monkeypatch):
     assert scaffold.apply("project-1", BRIEF) == []
 
 
+def test_http_probe_accepts_the_bare_list_of_a_standard_route(tmp_path):
+    # Regression: the probe demanded the envelope object of a contract endpoint
+    # that is the standard list route, while the backend sheet demanded the
+    # bare list of the same route - a worker could not pass both.
+    import json as _json
+
+    from dap.worker import executor as _executor
+
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (tmp_path / "backend" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "backend" / "db.py").write_text(
+        (TEMPLATE / "backend" / "db.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "backend" / "database.py").write_text(
+        scaffold.database_scaffold(
+            (TEMPLATE / "backend" / "database.py").read_text(encoding="utf-8"),
+            BRIEF["records"]), encoding="utf-8")
+    (tmp_path / "backend" / "main.py").write_text(
+        scaffold.main_scaffold(
+            (TEMPLATE / "backend" / "main.py").read_text(encoding="utf-8"),
+            BRIEF["records"]), encoding="utf-8")
+    contract = {"records": {"customers": ["id", "name"]}, "error_format": "",
+                "endpoints": [{"method": "GET", "path": "/api/customers",
+                               "response": '{"count": 1, "customers": [...]}',
+                               "example": ""}]}
+    script = _executor._CHECK_HTTP_PROBE.replace(
+        "__DAP_CONTRACT_JSON__", repr(_json.dumps(contract)))
+    result = subprocess.run([sys.executable, "-c", script], cwd=tmp_path,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "http probe ok" in result.stdout
+
+
 def test_apply_without_records_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(integrator, "WORKSPACE_ROOT", tmp_path)
     assert scaffold.apply("project-2", {"records": []}) == []

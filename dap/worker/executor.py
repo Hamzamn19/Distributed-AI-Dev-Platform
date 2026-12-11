@@ -670,6 +670,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 client = TestClient(app, raise_server_exceptions=False)
 problems = []
+standard_lists = {f"/api/{t}" for t in contract["records"]}
 
 def _body(text):
     start = text.find("{")
@@ -705,6 +706,7 @@ for endpoint in contract["endpoints"]:
     elif method == "GET" and "{" not in path and reply.status_code not in (200, 404):
         problems.append(f"{method} {path} answers {reply.status_code}")
     elif (method == "GET" and reply.status_code == 200 and "count" in endpoint.get("response", "")
+          and path.split("?")[0] not in standard_lists
           and not isinstance(reply.json(), dict)):
         problems.append(f"{method} {path} should answer an object (with count), not a list")
 if problems:

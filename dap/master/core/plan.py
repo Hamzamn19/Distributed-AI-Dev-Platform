@@ -123,8 +123,16 @@ def _stats(value: object) -> list[str]:
 _ENDPOINT_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 
-def _endpoints(value: object) -> list[dict]:
-    """The special routes of the brief: method, path, answer shape and example."""
+def _endpoints(value: object, record_names: set[str] | None = None) -> list[dict]:
+    """The special routes of the brief: method, path, answer shape and example.
+
+    A planner answer that describes a base list route (GET /api/<record>) with
+    an envelope object is rewritten to the bare list: the template, the
+    backend sheet and the contract all fix that shape, and a contract that
+    asks for both shapes at once sends the workers into a contradiction
+    (trial: the sheet demanded the bare list while the probe demanded the
+    envelope of the same route).
+    """
     out = []
     for raw in value if isinstance(value, list) else []:
         if not isinstance(raw, dict):
@@ -133,6 +141,10 @@ def _endpoints(value: object) -> list[dict]:
         path = " ".join(str(raw.get("path") or "").split())[:80]
         response = " ".join(str(raw.get("response") or "").split())[:90]
         example = " ".join(str(raw.get("example") or "").split())[:220]
+        base = path.split("?")[0]
+        if (method == "GET" and "{" not in base and base.startswith("/api/")
+                and base[5:] in (record_names or set())):
+            response, example = "the bare list of records", ""
         if method in _ENDPOINT_METHODS and path.startswith("/") and response:
             out.append({"method": method, "path": path, "response": response,
                         "example": example})
@@ -258,7 +270,7 @@ def normalize_brief(data: object) -> dict:
         "actions": _text_list(data.get("actions"), 10),
         "computed": _text_list(data.get("computed"), 6),
         "stats": _stats(data.get("stats")),
-        "endpoints": _endpoints(data.get("endpoints")),
+        "endpoints": _endpoints(data.get("endpoints"), {r["name"] for r in records}),
         "error_format": " ".join(str(data.get("error_format") or "").split())[:200],
         "assumptions": _text_list(data.get("assumptions"), 5),
     }
