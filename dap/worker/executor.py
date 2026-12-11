@@ -1165,7 +1165,8 @@ def _path_matches(want: str, have: str) -> bool:
 def check_contract_endpoints(contract: dict, routes: list[tuple[str, str]]) -> str | None:
     """Every special endpoint of the build contract exists among the routes."""
     missing = [(method, path) for method, path in contract["endpoints"]
-               if not any(route_method.upper() == method and _path_matches(path, route_path)
+               if not any(route_method.upper() == method
+                          and _path_matches(path.split("?")[0], route_path)
                           for route_method, route_path in routes)]
     if not missing:
         return None

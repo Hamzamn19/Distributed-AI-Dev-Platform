@@ -163,6 +163,15 @@ def test_contract_endpoints_must_exist_with_any_parameter_name():
         ("delete", "/api/books/{book_id}/borrow")]) is None
 
 
+def test_contract_endpoint_query_string_matches_the_plain_route():
+    # The contract may write GET /api/books?search=<text> while the route is
+    # the plain GET /api/books with a query parameter (trial: the checker
+    # rejected a correct backend for the '?search=' suffix alone).
+    contract = {"records": {}, "error_format": "",
+                "endpoints": [("GET", "/api/books?search=<text>")]}
+    assert executor.check_contract_endpoints(contract, [("get", "/api/books")]) is None
+
+
 # --- the page must read list answers as they really are ----------------------
 
 _SHEET_BARE_LIST = {"routes": [
