@@ -31,7 +31,6 @@ MAIN = "backend/main.py"
 
 _PY_TYPES = {"int": "int", "real": "float", "text": "str", "date": "str",
              "timestamp": "str", "bool": "bool"}
-_TEXT_TYPES = {"text", "date", "timestamp"}
 
 
 def singular(name: str) -> str:
@@ -96,7 +95,11 @@ def _crud_lines(record: dict) -> list[str]:
     table = record["name"]
     stem = singular(table)
     fields = [(name, kind) for name, kind in _typed_fields(record) if name != "id"]
-    text_columns = [name for name, kind in fields if kind in _TEXT_TYPES]
+    # The search filters on every column, not only the text ones: a table whose
+    # fields are all numbers (order_items) must still answer an empty list for a
+    # search that matches nothing instead of every record (SQLite LIKE converts
+    # the numbers to text). With no columns at all search_rows ignores the search.
+    text_columns = [name for name, _kind in fields]
     params = ", ".join(f"{name}: {_PY_TYPES[kind]} | None = None" for name, kind in fields)
     values = "{" + ", ".join(f'"{name}": {name}' for name, _ in fields) + "}"
     kept = f"{{key: value for key, value in {values}.items() if value is not None}}"

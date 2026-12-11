@@ -26,6 +26,9 @@ BRIEF = normalize_brief({
             {"name": "customer_id", "type": "int"},
             {"name": "total", "type": "real", "constraint": "CHECK (total > 0)"},
             {"name": "status", "type": "text", "constraint": "NOT NULL DEFAULT 'open'"}]},
+        {"name": "parcels", "fields": [
+            {"name": "id", "type": "int"},
+            {"name": "weight", "type": "int"}]},
     ],
     "endpoints": [],
 })
@@ -63,6 +66,9 @@ def test_generated_files_run_crud_and_http(tmp_path):
         "order = database.add_order(customer_id=ada['id'], total=12.5)\n"
         "assert order['status'] == 'open', order\n"
         "assert database.list_customers(search='Ad') == [ada]\n"
+        "assert database.list_customers(search='zzz-nomatch') == []\n"
+        "database.add_parcel(weight=3)\n"
+        "assert database.list_parcels(search='zzz-nomatch') == [], database.list_parcels()\n"
         "assert database.get_order(order['id'])['total'] == 12.5\n"
         "from backend.main import app\n"
         "from fastapi.testclient import TestClient\n"
