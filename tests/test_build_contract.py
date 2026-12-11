@@ -59,6 +59,7 @@ def test_contract_text_lists_fields_endpoints_and_errors():
     assert "- books: title, author" in text
     assert '- GET /api/books/recent -> {"count": 3, "books": [...]}; example:' in text
     assert "CREATE TABLE IF NOT EXISTS books" in text  # the contract carries the DDL
+    assert "answers the bare list itself, never an envelope" in text
     assert '- Errors: {"error": "<message>"} with 400 invalid, 409 duplicate' in text
 
 

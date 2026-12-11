@@ -321,6 +321,12 @@ def contract_text(brief: dict) -> str:
         known = {record["name"] for record in records}
         lines.append("Tables (create exactly these columns):")
         lines += [f"  {table_ddl(record, known)}" for record in records]
+        lines.append("Standard routes of every record: GET /api/<things> answers "
+                     "the bare list itself, never an envelope object; "
+                     "GET /api/<things>/{id} answers one record or 404; POST answers "
+                     "the created record (201); PUT answers the updated record; "
+                     "DELETE answers 204. Only the special endpoints above may "
+                     "answer an object.")
     for endpoint in brief.get("endpoints") or []:
         line = f"- {endpoint['method']} {endpoint['path']} -> {endpoint['response']}"
         if endpoint.get("example"):
