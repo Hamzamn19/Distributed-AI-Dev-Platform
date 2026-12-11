@@ -222,6 +222,13 @@ def run_project(project_id: str) -> Project:
     return project
 
 
+@router.get("/{project_id}/events")
+def list_events(project_id: str) -> list[dict]:
+    """The project log: every recorded event, oldest first."""
+    _get_project_or_404(project_id)
+    return results.list_project_events(project_id)
+
+
 @router.get("/{project_id}/results", response_model=list[TaskResult])
 def list_results(project_id: str) -> list[TaskResult]:
     _get_project_or_404(project_id)

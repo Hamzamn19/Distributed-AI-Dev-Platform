@@ -130,6 +130,15 @@ export interface TaskResult {
   gate: GateReport | null;
 }
 
+export interface ProjectEvent {
+  id: string;
+  type: string;
+  message: string;
+  task_id: string | null;
+  agent_id: string | null;
+  created_at: string | null;
+}
+
 // The deterministic gate the master runs before it commits a task.
 export interface GateCheck {
   name: string;

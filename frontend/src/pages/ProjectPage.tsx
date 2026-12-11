@@ -15,6 +15,7 @@ import {
   getMetrics,
   getProject,
   getQueue,
+  getEvents,
   getResults,
   getTasks,
   requestFollowup,
@@ -120,13 +121,19 @@ export default function ProjectPage() {
     } catch {
       // an older master without the metrics endpoint: show nothing
     }
+    let events: Awaited<ReturnType<typeof getEvents>> | null = null;
+    try {
+      events = await getEvents(id);
+    } catch {
+      // an older master without the events endpoint: show the results instead
+    }
     let map = "";
     try {
       map = (await getMap(id)).map;
     } catch {
       // an older master without the map endpoint: show nothing
     }
-    return { project, tasks, agents, results, files, acceptance, queued, live, metrics, map };
+    return { project, tasks, agents, results, files, acceptance, queued, live, metrics, map, events };
   }, [id]);
   const { data, error, loading, refresh } = usePolling(load);
 
@@ -242,7 +249,7 @@ export default function ProjectPage() {
     );
   }
 
-  const { project, tasks, agents, files, acceptance, queued, live, metrics, map } = data;
+  const { project, tasks, agents, files, acceptance, queued, live, metrics, map, events } = data;
   const failedTasks = tasks.filter((t) => t.status === "failed");
   const testsFail = acceptance?.tests
     ? !acceptance.tests.ok
@@ -614,7 +621,30 @@ export default function ProjectPage() {
       </details>
 
       <Card title="Logs" description="Every attempt by every model, newest first: what it did, what was rejected and why, and how each try ended.">
-        {(data.results ?? []).length === 0 ? (
+        {events && events.length > 0 ? (
+          <ol className="space-y-3">
+            {[...events].reverse().map((e) => {
+              const task = e.task_id ? tasks.find((t) => t.id === e.task_id) : undefined;
+              const agent = e.agent_id ? agents.find((a) => a.agent_id === e.agent_id) : undefined;
+              let text = e.message;
+              try {
+                const parsed = JSON.parse(e.message) as { summary?: string };
+                if (typeof parsed.summary === "string") text = parsed.summary;
+              } catch { /* a plain-text message */ }
+              const icon = e.type === "task_completed" ? "✓" : e.type === "task_failed" ? "✗" : e.type === "task_retry" ? "↻" : "•";
+              const tone = e.type === "task_completed" ? "font-bold text-ok" : e.type === "task_failed" ? "font-bold text-bad" : "font-bold text-muted";
+              return (
+                <li key={e.id} className="border-b border-line pb-3 text-sm last:border-b-0">
+                  <span className={tone}>{icon}</span>{" "}
+                  {agent && <span className="font-medium">{agent.name}</span>}
+                  {task && <span className="text-muted"> · {task.title}</span>}
+                  <span className="text-muted"> · {e.type}{e.created_at ? ` · ${stamp(e.created_at)}` : ""}</span>
+                  <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>
+                </li>
+              );
+            })}
+          </ol>
+        ) : (data.results ?? []).length === 0 ? (
           <p className="text-sm text-muted">No attempts yet.</p>
         ) : (
           <ol className="space-y-3">

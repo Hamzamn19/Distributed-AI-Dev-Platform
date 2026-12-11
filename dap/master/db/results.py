@@ -106,6 +106,23 @@ def list_task_results(task_id: str) -> list[TaskResult]:
         return [_payload(record) for record in records]
 
 
+def list_project_events(project_id: str) -> list[dict]:
+    """Every recorded event of a project, oldest first: the project log.
+
+    Intermediate failures live here (one stored result per task/run cannot
+    hold every try), each with the error that ended the attempt.
+    """
+    with SessionLocal() as session:
+        records = session.scalars(
+            select(EventModel).where(EventModel.project_id == project_id)
+            .order_by(EventModel.created_at, EventModel.id)
+        )
+        return [{"id": record.id, "type": record.type, "message": record.message,
+                 "task_id": record.task_id, "agent_id": record.agent_id,
+                 "created_at": record.created_at.isoformat() if record.created_at else None}
+                for record in records]
+
+
 def store_task_result(data: TaskResult, *, run_id: str) -> TaskResult:
     """Persist one final result per task/run, the task's final status and history.
 

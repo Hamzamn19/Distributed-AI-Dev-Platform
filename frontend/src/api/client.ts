@@ -11,6 +11,7 @@ import type {
   Project,
   ProjectCreate,
   ProjectMetrics,
+  ProjectEvent,
   Task,
   TaskResult,
 } from "./types";
@@ -98,6 +99,10 @@ export function runProject(id: string): Promise<Project> {
 
 export function getResults(id: string): Promise<TaskResult[]> {
   return request<TaskResult[]>(`/projects/${id}/results`);
+}
+
+export function getEvents(id: string): Promise<ProjectEvent[]> {
+  return request<ProjectEvent[]>(`/projects/${id}/events`);
 }
 
 export function getFiles(id: string): Promise<string[]> {
