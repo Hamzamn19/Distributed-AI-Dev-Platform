@@ -129,7 +129,9 @@ def test_the_same_answer_again_is_named_and_asked_with_more_variety(real_mode):
     executor.execute(payload())
     assert "exactly the same as your previous one" not in calls[1][-1]["content"]
     assert "exactly the same as your previous one" in calls[2][-1]["content"]
-    assert real_mode.temperatures == [None, None, executor.REPEAT_TEMPERATURE]
+    # Every correction round runs warmer now, not only the repeated answer.
+    assert real_mode.temperatures == [None, executor.REPEAT_TEMPERATURE,
+                                      executor.REPEAT_TEMPERATURE]
 
 
 def test_a_known_mistake_gets_its_likely_cause():
